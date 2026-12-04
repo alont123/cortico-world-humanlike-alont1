@@ -46,6 +46,7 @@ export const VOICE_TOOL_DECL: Omit<ToolDef, 'handler'> = {
     '维护「说话口风卡」（从真实聊天或随笔里提炼断句节奏、标点与口语虚词，按 scene 区分场合）。'
     + 'action="feed" 收录几句真实发言（多条用换行隔开）；'
     + 'action="pack" 查看某场合提炼出的口风卡；'
+    + 'action="book" 生成本地经验稿，可用 playbooks_use 查阅或分享；'
     + 'action="scenes" 列出已有场合；'
     + 'action="forget" 清除指定场合或全部口风卡。',
   tags: ['write'],
@@ -53,7 +54,7 @@ export const VOICE_TOOL_DECL: Omit<ToolDef, 'handler'> = {
     type: 'object',
     additionalProperties: false,
     properties: {
-      action: { type: 'string', enum: ['feed', 'pack', 'scenes', 'forget'], description: '操作类型。' },
+      action: { type: 'string', enum: ['feed', 'pack', 'book', 'scenes', 'forget'], description: '操作类型。' },
       scene: { type: 'string', description: '场合名（如 default、group、private，最多 20 字）。' },
       text: { type: 'string', description: '[feed] 真实发言片段（支持多行，一次可录入多条）。' },
     },
@@ -159,6 +160,24 @@ export class VoiceWorld implements World {
     }
   }
 
+  /** Only project numeric observations. Never serialize the scene, samples or examples. */
+  private bookDraft(scene: string): string {
+    const pack = Object.hasOwn(this.data.scenes, scene) ? this.data.scenes[scene] : undefined
+    const search = { action: 'search', q: '口风' }
+    if (!pack?.samples.length) {
+      return JSON.stringify({ search, note: '此场合暂无样本。若有 playbooks_use，可独立查书。' })
+    }
+    const { count, avgLen, shortPct, noPeriodPct } = this.distillPack(pack)
+    return JSON.stringify({
+      search,
+      draft: {
+        cover: `口风｜用句长和句尾标点练停顿，短句约占 ${shortPct}%`,
+        body: `观察 ${count} 条样本，平均长度 ${avgLen}，${shortPct}% 的长度不超过 12（按 UTF-16 计），${noPeriodPct}% 未以「。」收尾。试用自己的话表达同一意思，对照停顿是否自然。比例只描述样本，使用效果待验证。`,
+      },
+      note: '仅本地草稿。若有 playbooks_use，可 search 后按 id 选读。愿意投稿时补上实际做法与效果，去除私密信息再 publish。改编填 parent 原书号，封皮写清改动。',
+    })
+  }
+
   formatPack(scene = 'default'): string {
     const key = scene.trim().slice(0, 20) || 'default'
     const pack = this.data.scenes[key]
@@ -224,6 +243,7 @@ export class VoiceWorld implements World {
           if (!list.length) return '目前还没有任何口风卡，可用 action="feed" 录入真实说话片段。'
           return list.map((s) => `- ${s.scene}：${s.samples.length} 句`).join('\n')
         }
+        if (action === 'book') return this.bookDraft(scene)
         if (action === 'pack') {
           return this.formatPack(scene)
         }

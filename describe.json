@@ -1323,7 +1323,7 @@
     },
     {
       "name": "humanlike_voice",
-      "description": "维护「说话口风卡」（从真实聊天或随笔里提炼断句节奏、标点与口语虚词，按 scene 区分场合）。action=\"feed\" 收录几句真实发言（多条用换行隔开）；action=\"pack\" 查看某场合提炼出的口风卡；action=\"scenes\" 列出已有场合；action=\"forget\" 清除指定场合或全部口风卡。",
+      "description": "维护「说话口风卡」（从真实聊天或随笔里提炼断句节奏、标点与口语虚词，按 scene 区分场合）。action=\"feed\" 收录几句真实发言（多条用换行隔开）；action=\"pack\" 查看某场合提炼出的口风卡；action=\"book\" 生成本地经验稿，可用 playbooks_use 查阅或分享；action=\"scenes\" 列出已有场合；action=\"forget\" 清除指定场合或全部口风卡。",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -1333,6 +1333,7 @@
             "enum": [
               "feed",
               "pack",
+              "book",
               "scenes",
               "forget"
             ],
