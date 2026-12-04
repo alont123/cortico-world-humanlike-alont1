@@ -1,3 +1,4 @@
+import { BOOKS_TOOL_DECL, type BooksSecrets } from './books.ts'
 import { withWorldPanel } from './panel-runtime.ts'
 import { PANEL_GUIDE } from './panel-guide.ts'
 /** 人味 World 的定义：七个模块的默认值、启用前检查与构造。 */
@@ -23,6 +24,7 @@ export interface HumanlikeDeps {
   timezone: string
   botDir?: string
   consolePort?: number
+  booksSecrets?: BooksSecrets
 }
 
 export function createHumanlikeWorld(cfg: HumanlikeConfigSection, deps: HumanlikeDeps): HumanlikeWorld {
@@ -39,6 +41,7 @@ export const HUMANLIKE: WorldDefinition<HumanlikeConfigSection> = withWorldPanel
     rpBoost: true,
     compactTools: true,
     customPrompt: '',
+    books: { enabled: false },
     modules: { ...HUMANLIKE_MODULES_DEFAULTS },
     affinity: { ...HUMANLIKE_DEFAULTS.affinity },
     learn: { ...HUMANLIKE_DEFAULTS.learn },
@@ -101,6 +104,7 @@ export const HUMANLIKE: WorldDefinition<HumanlikeConfigSection> = withWorldPanel
     dataDir: ctx.dataDir,
     timezone: ctx.timezone,
     botDir: ctx.botDir,
+    booksSecrets: ctx,
     consolePort: (ctx as unknown as { consolePort?: number }).consolePort,
   }),
   describe: {
@@ -125,6 +129,7 @@ export const HUMANLIKE: WorldDefinition<HumanlikeConfigSection> = withWorldPanel
         HUMANLIKE_FEEDBACK_TOOL_DECL,
         VOICE_TOOL_DECL,
         VOICE_FREQUENCY_TOOL_DECL,
+        BOOKS_TOOL_DECL,
       ], {})
     })(),
     events: [

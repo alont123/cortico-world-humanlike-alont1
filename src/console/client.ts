@@ -1,3 +1,4 @@
+import { mountBooks } from './books.ts'
 // 人味扩展可视化养成台（浏览器端 ESM bundle，由 esbuild 打包至 dist/console.js）。
 // 自包含类型与轻量样式，完全适配 Cortico 宿主控制台明暗主题。
 
@@ -14,7 +15,7 @@ interface ConsoleUi {
   msgline(text?: string, bad?: boolean): HTMLDivElement
 }
 
-interface ConsolePanelContext {
+export interface ConsolePanelContext {
   pageId: string
   panelId: string
   language: string
@@ -1505,5 +1506,6 @@ function mountStudio(ctx: ConsolePanelContext): void {
 export default {
   panels: {
     studio: { mount: mountStudio },
+    books: { mount: mountBooks },
   },
 }
