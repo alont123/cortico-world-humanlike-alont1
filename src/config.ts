@@ -58,6 +58,7 @@ export interface HumanlikeConfigSection {
   compactTools: boolean
   /** 老用户可选补充提示词（也可以在「人味养成台」WebUI 里可视化编辑并切换追加/替代模式）。 */
   customPrompt?: string
+  books?: { enabled: boolean }
   /** 七个子模块的独立开关；关闭的模块不启定时器、不暴露工具、不占前缀。 */
   modules: HumanlikeModulesConfig
 
@@ -86,6 +87,7 @@ export const HUMANLIKE_DEFAULTS: HumanlikeConfigSection = {
   rpBoost: true,
   compactTools: true,
   customPrompt: '',
+  books: { enabled: false },
   modules: { ...HUMANLIKE_MODULES_DEFAULTS },
   affinity: { ...AFFINITY_DEFAULTS },
   learn: { ...LEARN_DEFAULTS },
@@ -227,6 +229,12 @@ const HUMANLIKE_ROOT_GROUP: ConfigGroup = {
         title: '启用：看得见的事（real）',
         'x-hot': false,
         description: '只读桌面窗口、费用、前缀与配置观察。默认关闭（避免与 selfkit/WebUI 重叠），需要时开启。',
+      },
+      'worlds.humanlike.books.enabled': {
+        type: 'boolean',
+        title: '人味经验书库（FFA）',
+        'x-hot': false,
+        description: '默认关闭，独立于预设和口风参照。开启后请在书库面板配对 bot 并设置查阅和投稿权限。',
       },
       'worlds.humanlike.modules.voice': {
         type: 'boolean',

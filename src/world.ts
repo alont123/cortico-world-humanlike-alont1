@@ -44,6 +44,7 @@ import { TogetherWorld } from './modules/together/world.ts'
 import { MindWorld } from './modules/mind/world.ts'
 import { RealWorld } from './modules/real/world.ts'
 import { PulseWorld } from './modules/pulse/world.ts'
+import { createBooks, type BooksSecrets } from './books.ts'
 import { VoiceWorld } from './modules/voice/world.ts'
 import { FeelingModule, rewriteFeelingNudge } from './modules/feeling/world.ts'
 import { DECLINE_MULTIPLIER_CAP, RhythmScheduler } from './rhythm.ts'
@@ -242,12 +243,14 @@ export interface HumanlikeWorldOptions {
   timezone: string
   botDir?: string
   consolePort?: number
+  booksSecrets?: BooksSecrets
 }
 
 export class HumanlikeWorld implements World {
   readonly id = 'humanlike'
   private readonly cfg: HumanlikeConfigSection
   private readonly modules: Module[]
+  private readonly books?: ReturnType<typeof createBooks>
   private readonly custom: CustomStore
   private readonly moduleDataDir: string
   private readonly dataDir: string
@@ -282,6 +285,7 @@ export class HumanlikeWorld implements World {
       feeling: { ...HUMANLIKE_DEFAULTS.feeling, ...raw?.feeling },
     }
     this.cfg = cfg
+    if (cfg.books?.enabled === true) this.books = createBooks(options.booksSecrets)
     const { dataDir, timezone } = options
     this.dataDir = dataDir
     const moduleDataDir = join(dataDir, 'humanlike')
@@ -426,6 +430,7 @@ export class HumanlikeWorld implements World {
         out.push(tool)
       }
     }
+    if (this.books) out.push(this.books.tool)
     const doctor = this.doctorTool()
     if (!seen.has(doctor.name)) out.push(doctor)
     const agency = this.agencyTool()
@@ -462,7 +467,7 @@ export class HumanlikeWorld implements World {
       const line = JSON.stringify({
         at: new Date().toISOString(),
         tool: toolName,
-        args: sanitizeIntent(args),
+        args: toolName === 'humanlike_books' ? {} : sanitizeIntent(args),
       }) + '\n'
       appendFileSync(join(this.moduleDataDir, 'humanlike.intent-log.jsonl'), line, 'utf8')
     } catch {
@@ -804,6 +809,7 @@ export class HumanlikeWorld implements World {
   }
 
   async start(host: WorldHost): Promise<void> {
+    this.books?.start()
     if (this.migration && this.migration.migrated.length > 0) {
       host.log.info('人味：已从旧版迁移数据', {
         target: this.migration.targetDir,
@@ -932,6 +938,7 @@ export class HumanlikeWorld implements World {
   }
 
   async stop(): Promise<void> {
+    this.books?.stop()
     const host = this.host
     this.host = null
     for (const { id, world } of this.modules) {
@@ -979,6 +986,7 @@ export class HumanlikeWorld implements World {
         order: 10,
       } as WorldPanelDecl,
     ]
+    if (this.books) panels.push({ id: 'books', title: '人味经验书库' })
     const panelIds = new Set<string>(['studio'])
     for (const decl of decls) {
       for (const panel of decl.panels ?? []) {
@@ -1021,7 +1029,7 @@ export class HumanlikeWorld implements World {
     if (lamps.length) decl.lamps = lamps
     if (badges.length) decl.badges = badges
     if (panels.length) decl.panels = panels
-    if (anyInvoke) {
+    if (anyInvoke || this.books) {
       decl.invoke = (panel, method, args) => this.invoke(panel, method, args)
     }
     if (anyStream) {
@@ -1138,6 +1146,7 @@ export class HumanlikeWorld implements World {
   }
 
   private async invoke(panel: string, method: string, args: unknown[]): Promise<unknown> {
+    if (panel === 'books' && this.books) return this.books.invoke(method, args)
     if (panel === 'studio') return this.invokeStudio(method, args)
     for (const { world } of this.modules) {
       const decl = world.webUi?.()
