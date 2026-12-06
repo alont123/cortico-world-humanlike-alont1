@@ -129,9 +129,12 @@ export class MindWorld implements World {
   private ticking = false
   private pendingTick: Promise<void> = Promise.resolve()
 
-  constructor(opts: { cfg: MindConfigSection; dataDir: string; timezone: string; rhythm?: RhythmScheduler; crossWorld?: CrossWorldAggregator }) {
+  private readonly onDone?: (text: string) => void
+
+  constructor(opts: { cfg: MindConfigSection; dataDir: string; timezone: string; rhythm?: RhythmScheduler; crossWorld?: CrossWorldAggregator; onDone?: (text: string) => void }) {
     this.cfg = opts.cfg
     this.timezone = opts.timezone
+    this.onDone = opts.onDone
     this.file = join(opts.dataDir, 'mind.json')
     this.writer = createDebouncedJsonWriter(this.file, 300, 1)
     this.rhythm = opts.rhythm
@@ -443,8 +446,12 @@ export class MindWorld implements World {
       const selected = events.filter((event: EventEnvelope) => {
         if (event.origin !== 'external' || event.source === this.id || event.meta?.materialKind) return false
         const conv = event.meta?.conv
-        const privateConversation = String(event.senderKey ?? '').startsWith('private:')
-          || (conv !== null && typeof conv === 'object' && (conv as Record<string, unknown>).kind === 'private')
+        const target = event.meta?.target
+        const targetKind = target !== null && typeof target === 'object' ? String((target as Record<string, unknown>).kind ?? '').toLowerCase() : ''
+        const convKind = conv !== null && typeof conv === 'object' ? String((conv as Record<string, unknown>).kind ?? '').toLowerCase() : ''
+        const privateConversation = /(?:^|[.:])(?:private|c2c|dms)[.:]/.test(String(event.senderKey ?? ''))
+          || convKind === 'private'
+          || targetKind === 'private' || targetKind === 'c2c' || targetKind === 'dms'
           || event.meta?.isPrivate === true || event.meta?.chatType === 'private'
         if (privateConversation) return false
         if (!event.text && !event.blobs?.length) return false
@@ -620,6 +627,7 @@ export class MindWorld implements World {
         const outcome = String(args.outcome ?? '').trim()
         this.retire(item, { doneAt: nowIso(this.timezone), ...(outcome ? { outcome: outcome.slice(0, TEXT_MAX) } : {}) })
         this.flush()
+        this.onDone?.(item.text)
         return `了了 [${item.id}]：${item.text}${outcome ? `\n（记了一句：${outcome}）` : ''}`
       },
     }

@@ -115,6 +115,7 @@ interface PreviewData {
   bytes: number
   approxTokens: number
   breakdown?: Array<{ label: string; bytes: number; approxTokens: number }>
+  warnings?: string[]
 }
 
 interface FeelingAxisView {
@@ -1446,7 +1447,12 @@ function mountStudio(ctx: ConsolePanelContext): void {
     const head = el('h4', '', '实时系统前缀预览（所见即所得）')
     const stats = el('span', 'hl-muted', '读取中…')
     const bdRow = el('div', 'hl-row')
+    const warnBox = el('div', 'hl-list')
     const pre = el('pre', 'hl-pre', '加载中…')
+    const renderWarnings = (list?: string[]): void => {
+      warnBox.textContent = ''
+      for (const w of list ?? []) warnBox.appendChild(el('div', 'hl-item', `⚠️ ${w}`))
+    }
     const btn = el('button', 'hl-btn primary', '刷新前缀预览')
     btn.type = 'button'
     const copyBtn = el('button', 'hl-btn', '复制全文')
@@ -1468,6 +1474,7 @@ function mountStudio(ctx: ConsolePanelContext): void {
         for (const item of r.breakdown ?? []) {
           bdRow.appendChild(el('span', 'hl-tag', `${item.label}: ~${item.approxTokens}t`))
         }
+        renderWarnings(r.warnings)
         pre.textContent = r.text
       } catch (e) {
         notify(`预览失败：${String(e)}`, true)
@@ -1478,10 +1485,11 @@ function mountStudio(ctx: ConsolePanelContext): void {
       btn.textContent = '读取中…'
       void loadPreview().finally(() => { btn.disabled = false; btn.textContent = '刷新前缀预览' })
     }
-    box.append(head, stats, bdRow, btn, copyBtn, pre)
+    box.append(head, stats, bdRow, warnBox, btn, copyBtn, pre)
     if (previewCache && Date.now() - previewCache.at < PREVIEW_TTL_MS) {
       stats.textContent = `总体积：${previewCache.bytes} 字节（约 ${previewCache.approxTokens} tokens）`
       for (const item of previewCache.breakdown ?? []) bdRow.appendChild(el('span', 'hl-tag', `${item.label}: ~${item.approxTokens}t`))
+      renderWarnings(previewCache.warnings)
       pre.textContent = previewCache.text
     } else {
       void loadPreview()

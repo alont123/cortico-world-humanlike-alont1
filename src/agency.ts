@@ -39,6 +39,7 @@ interface AgencyData {
   lastSharedTopic?: { topic: string; at: number }
   lastTidyAt?: number
   closure: Record<string, ClosureState>
+  overnightEcho?: { day: string; note: string; consumed?: boolean }
 }
 
 /** 归一化话题键：去空白与标点取前 16 字，用于 6 小时同话题防复读。 */
@@ -56,11 +57,13 @@ export class AgencyEngine {
   private data: AgencyData = { version: 1, ideas: [], pocket: [], recentTopics: [], topicWeights: {}, closure: {} }
   private nextId = 1
   private lastInboundChannel = ''
+  private lastInboundText = ''
   private readonly groupColdStreaks = new Map<string, number>()
 
   constructor(
     dataDir: string,
     private readonly now: () => number = () => Date.now(),
+    private readonly timezone = 'Asia/Shanghai',
   ) {
     this.file = join(dataDir, 'agency.json')
     this.writer = createDebouncedJsonWriter(this.file, 300, 1)
@@ -80,6 +83,9 @@ export class AgencyEngine {
       lastSharedTopic: raw.lastSharedTopic && typeof raw.lastSharedTopic.topic === 'string' ? raw.lastSharedTopic : undefined,
       lastTidyAt: Number.isFinite(raw.lastTidyAt) ? Number(raw.lastTidyAt) : undefined,
       closure: raw.closure && typeof raw.closure === 'object' ? raw.closure : {},
+      overnightEcho: raw.overnightEcho && typeof raw.overnightEcho.day === 'string' && typeof raw.overnightEcho.note === 'string'
+        ? { day: raw.overnightEcho.day, note: raw.overnightEcho.note.slice(0, 60), consumed: Boolean(raw.overnightEcho.consumed) }
+        : undefined,
     }
   }
 
@@ -252,7 +258,8 @@ export class AgencyEngine {
     }
     const key = String(channel || 'default')
     this.lastInboundChannel = key
-    if (key.includes('group')) this.groupColdStreaks.set(key, 0)
+    this.lastInboundText = clean.slice(0, 200)
+    if (isGroupChannel(key)) this.groupColdStreaks.set(key, 0)
     const cur = this.data.closure[key] ?? { lastAt: 0, turns: 0, closedAt: 0 }
     if (cur.lastAt > 0 && at - cur.lastAt >= CLOSURE_IDLE_MS) {
       cur.closedAt = cur.lastAt + CLOSURE_IDLE_MS
@@ -281,15 +288,31 @@ export class AgencyEngine {
 
   /** 记录一轮发出状态：若在群聊连续发出而无人接话，递增该群冷场计数。 */
   recordOutboundRound(hasText: boolean): void {
-    if (!hasText || !this.lastInboundChannel.includes('group')) return
+    if (!hasText || !isGroupChannel(this.lastInboundChannel)) return
     const cur = this.groupColdStreaks.get(this.lastInboundChannel) ?? 0
     this.groupColdStreaks.set(this.lastInboundChannel, cur + 1)
   }
 
   /** 当前活跃群聊是否连续多轮发出后无人接话。 */
   isGroupCold(threshold = 2): boolean {
-    if (!this.lastInboundChannel.includes('group')) return false
+    if (!isGroupChannel(this.lastInboundChannel)) return false
     return (this.groupColdStreaks.get(this.lastInboundChannel) ?? 0) >= threshold
+  }
+
+  /** 返回最近一次入站会话通道标识。 */
+  currentChannel(): string {
+    return this.lastInboundChannel
+  }
+
+  /** 根据最近入站渠道与文本判断当前语境：group（群聊精简）/ work（技术干活降噪）/ private（私聊完整）。 */
+  activeSceneMode(): 'group' | 'work' | 'private' {
+    if (isGroupChannel(this.lastInboundChannel)) {
+      return 'group'
+    }
+    if (/(?:PR\s*#?\d+|源码|typecheck|报错|堆栈|issue|重构|架构|diff|commit|npm\s+run|单元测试|CI\b)/i.test(this.lastInboundText)) {
+      return 'work'
+    }
+    return 'private'
   }
 
   /** 检查是否到了每周整理内务的时间（默认 7 天一次）。 */
@@ -355,13 +378,37 @@ export class AgencyEngine {
     }
   }
 
-  /** 前缀注入（仅在真有未探索念头或待分享口袋时才占 1-2 行，平时零占位）。 */
+  /** 记录一条可跨夜保留的轻量情绪/话题余温（同一天内新记录覆盖旧记录）。 */
+  recordOvernightEcho(note: string, now = this.now()): void {
+    const clean = note.trim().slice(0, 60)
+    if (!clean) return
+    const day = localDayKey(now, this.timezone)
+    this.data.overnightEcho = { day, note: clean, consumed: false }
+    this.save()
+  }
+
+  /** 跨日首次对话时提取隔夜余温（用过一次即消，不再重复）。 */
+  consumeOvernightEcho(now = this.now()): string {
+    const echo = this.data.overnightEcho
+    if (!echo || echo.consumed) return ''
+    const today = localDayKey(now, this.timezone)
+    if (echo.day >= today) return ''
+    echo.consumed = true
+    this.save()
+    return echo.note
+  }
+
+  /** 前缀注入（仅在真有未探索念头、待分享口袋或隔夜余温时才占 1-2 行，平时零占位）。 */
   toPromptSection(now = this.now()): string {
     this.prune(now)
     const shareable = this.pickShareable(now)
     const idea = this.data.ideas[0]
-    if (!shareable && !idea) return ''
+    const echo = this.consumeOvernightEcho(now)
+    if (!shareable && !idea && !echo) return ''
     const lines: string[] = ['## 念头与待分享口袋（仅供参考，找自然时机再用，不要硬塞）']
+    if (echo) {
+      lines.push(`- 昨晚还留着的一点余温（刚醒来顺口记得即可，不硬提）：${echo}`)
+    }
     if (shareable) {
       lines.push(`- 攒着想找机会聊的一件事（id=${shareable.id}）：「${shareable.topic}」——${shareable.content}（聊完可调 humanlike_agency action="shared" 划掉）`)
     }
@@ -370,4 +417,16 @@ export class AgencyEngine {
     }
     return lines.join('\n')
   }
+}
+
+function localDayKey(ts: number, timezone: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: timezone }).format(new Date(ts))
+  } catch {
+    return new Date(ts).toISOString().slice(0, 10)
+  }
+}
+
+function isGroupChannel(channel: string): boolean {
+  return /(?:^|[.:])(?:group|channel)(?:[.:]|$)|group/i.test(channel)
 }

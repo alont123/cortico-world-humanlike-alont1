@@ -107,7 +107,7 @@ export class LifeWorld implements World {
   /** 好感度账本，用来挑"想找谁" */
   private readonly affinityFile: string;
 
-  constructor(private readonly opts: { cfg: LifeConfigSection; dataDir: string; timezone: string; affinityCfg?: AffinityConfigSection; rhythm?: RhythmScheduler; crossWorld?: CrossWorldAggregator; moodOverride?: () => string | null }) {
+  constructor(private readonly opts: { cfg: LifeConfigSection; dataDir: string; timezone: string; affinityCfg?: AffinityConfigSection; rhythm?: RhythmScheduler; crossWorld?: CrossWorldAggregator; moodOverride?: () => string | null; onReachOut?: (info: { target: string; isFavored: boolean }) => void }) {
     this.file = join(opts.dataDir, 'life.json');
     this.affinityFile = join(opts.dataDir, 'affinity.json');
     this.writer = createDebouncedJsonWriter(this.file, 500, 1)
@@ -730,6 +730,7 @@ export class LifeWorld implements World {
         meta: { targetAccount: target.qq, targetQQ: target.qq, score: target.score },
       }, { trigger: 'flush' });
       reservation?.commit()
+      this.opts.onReachOut?.({ target: target.qq, isFavored: target.isFavored })
     } catch (err) {
       reservation?.cancel()
       this.lastReachAt = prevLastReachAt;

@@ -35,6 +35,8 @@ export interface VoiceWorldOptions {
   cfg?: VoiceConfigSection
   /** 测试用显式时钟；生产走 Date.now()。 */
   now?: () => number
+  /** 当前活跃会话渠道（用于 group:<id> 分群独立口风优先匹配）。 */
+  activeChannel?: () => string
 }
 
 const MAX_SAMPLES_PER_SCENE = 40
@@ -203,6 +205,7 @@ export class VoiceWorld implements World {
   private readonly cfg: VoiceConfigSection
   private readonly timezone: string
   private readonly now: () => number
+  private readonly activeChannel?: () => string
   private data: VoiceData = freshData()
   private host: WorldHost | null = null
   private cursor = 0
@@ -216,6 +219,7 @@ export class VoiceWorld implements World {
     this.reviewFile = join(opts.dataDir, 'voice-review.jsonl')
     this.timezone = opts.timezone ?? 'Asia/Shanghai'
     this.now = opts.now ?? (() => Date.now())
+    this.activeChannel = opts.activeChannel
     this.cfg = {
       ...VOICE_DEFAULTS,
       ...opts.cfg,
@@ -457,9 +461,13 @@ export class VoiceWorld implements World {
     const pack = this.data.scenes[key]
     if (!pack || !pack.samples.length) return `场合「${key}」还没有口风参照，可用 humanlike_voice action="feed" 录入几句真实说话。`
     const d = this.distillPack(pack)
+    const cues: string[] = []
+    if (d.shortPct >= 50 || (d.avgLen > 0 && d.avgLen <= 20)) cues.push('说话短脆直接')
+    if (d.noPeriodPct >= 40) cues.push('句尾少敲句号')
+    const cueSuffix = cues.length ? `（节奏参考：${cues.join('、')}）` : ''
     const lines = [
       `[${omitSceneName ? '' : `${key} `}口风卡 · ${d.count} 句参考] 均长约 ${d.avgLen} 字（短句占 ${d.shortPct}%），${d.noPeriodPct}% 不敲句号${d.topWords.length ? `，常带「${d.topWords.join(' / ')}」` : ''}。`,
-      '贴近这种停顿和用词习惯，按这个节奏用自己的话现说，别照搬任何一句。',
+      `${cueSuffix}贴近这种停顿和用词习惯，按这个节奏用自己的话现说，别照搬任何一句。`,
     ]
     if (d.count >= 6) {
       const freq = frequencyReport(pack.samples)
@@ -514,8 +522,14 @@ export class VoiceWorld implements World {
         timezone: this.timezone,
         now: this.now(),
       }
+      const activeGroupMatch = this.activeChannel?.().match(/(?:^|[.:])(?:group|channel)[.:]([^.:]+)/)
+      const activeGroupScene = activeGroupMatch?.[1] ? `group:${activeGroupMatch[1].slice(0, 24)}` : ''
       const lines: string[] = []
       for (const scene of [...new Set(scenes.length ? scenes : ['default'])]) {
+        if (scene === 'group' && activeGroupScene) {
+          const perGroup = renderLearnLine(activeGroupScene, this.data.learn?.scenes[activeGroupScene], opts)
+          if (perGroup) { lines.push(perGroup); continue }
+        }
         const learned = renderLearnLine(scene, this.data.learn?.scenes[scene], opts)
         if (learned) { lines.push(learned); continue }
         if (this.data.scenes[scene]?.samples.length) lines.push(this.formatPack(scene))
@@ -674,7 +688,7 @@ export class VoiceWorld implements World {
       return {
         scene,
         samples: pack?.samples.length ?? 0,
-        learnedLine: st ? renderLearnLine(scene, st, opts) : '',
+        learnedLine: (st ? renderLearnLine(scene, st, opts) : '') ?? '',
         candidateCount: st?.candidates.length ?? 0,
       }
     })

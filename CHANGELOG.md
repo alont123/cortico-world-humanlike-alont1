@@ -1,5 +1,29 @@
 <!-- Owner: src/world.ts and src/definition.ts -->
 
+## 0.8.0
+
+- **分群独立口风卡（`voice/learn.ts` & `VoiceWorld`）**：自动学话同步群聊入站消息时，按 `group:<群号>` 单独累积统计日桶；进入该群对话且样本攒够门槛时自动优先使用该群专属口风卡，未攒够时平滑回退到全局 `group` 口风卡，解决工作群与吹水群串味问题。
+- **工具回执防“念说明书”检测（`src/hygiene.ts`）**：`OutputHygiene` 感知本轮非发送类查询/读取工具调用，若紧接着输出「根据查询结果 / 已为您读取 / 工具返回」等回执腔，下一轮立刻提示用日常口语转述。
+- **隔夜情绪余温（`AgencyEngine` + `HumanlikeBus`）**：当晚发生较强情绪波动（`|delta| >= 2`）时记录一条轻量余温；次日首次对话自动在 `toPromptSection()` 注入一次性睡醒记忆暗线，用过即消。
+- **测试模块化拆分**：新增 `test/hygiene.test.ts`、`test/studio-backup.test.ts`、`test/agency-voice.test.ts` 专项测试文件，与源码拆分结构对齐。
+
+## 0.7.10
+
+- **低耦合高内聚拆瘦（`src/hygiene.ts` & `src/studio.ts`）**：将输出表达卫生与 AI 腔哨兵（`OutputHygiene` / `detectAiCliche`）抽离至 `src/hygiene.ts`，将 Studio RPC 路由与前缀体检（`dispatchStudioRpc` / `auditPromptHealth`）抽离至 `src/studio.ts`，`src/world.ts` 从 1,617 行降至 1,195 行。
+- **扩展内总线完全联动（`src/bus.ts`）**：新增 `life:reached`（`life→feeling`）、`mind:done`（`mind→feeling`）与 `voice:learned`（`voice→feeling`）三条总线联动事件，子模块零直接耦合。
+- **全仓运行时事件形状对齐与 `OutputTap` 修复**：
+  - 修复 `OutputTap.onEvent` 真正监听 OpenResponses `response.output_text.delta` 与 `response.output_item.done`（`console_send` / `qq_send` / `sticker` 等 `function_call`），解决此前实测漏检 AI 腔的问题；新增无实体哲学免责腔、网文心理旁白与日常句尾书面句号抓捕。
+  - 修复 `src/cross-world.ts` 与 `src/modules/mind/world.ts` 私聊/群聊判定，补认 `meta.target.kind`（`group`/`c2c`/`dms`）与点分隔 `senderKey`；`AgencyEngine` 统一 `isGroupChannel()` 口径。
+
+## 0.7.9.1
+
+- **架构拆瘦（`src/backup.ts`）**：将 12 份状态导出、热重载备份恢复及 `.corrupt-` 损坏文件救回逻辑从 `src/world.ts` 抽离至独立 `src/backup.ts`。
+- **场景自适应前缀瘦身（`AgencyEngine.activeSceneMode`）**：自动识别 `group`（群聊省略私密经历、碎碎念与内在细轴）、`work`（技术/PR/报错语境自动隐藏纯陪伴情绪细轴并注入直白提示，消除双重束缚）与 `private`（完整陪伴上下文）。
+- **`OutputTap` 去 AI 味后置哨兵升级**：新增前摇废话/表演式表态、扩展客服/升华套话与非技术语境英文普通副词检测，命中次数通过 `overview.aiClicheHits` 暴露；做到「前缀少写禁令、输出兜底纠偏」。
+- **`voice` 呼吸节奏行为引导**：`renderLearnLine` 与 `formatPack` 将“短句占比 / 结尾不点标点 / 连发”翻译为直观行为提示（如「说话短脆直接、句尾少敲句号、想到什么分两三句短发，少用冒号分号」）。
+- **Studio 前缀健康体检**：`previewPrompt` 新增 `warnings` 体检项，自动检测自定义提示词过长（>800 字）、强硬禁令堆叠、方括号模板双重束缚以及同时开启 `real`+`clock` 的噪音提醒，并在预览页直接展示。
+- **弱 RP 模型专项增强**：重写 `RP_BOOST_TEXT` 为「❌→✅ 少样本对照 + 长话只挑一处接 + 私聊粘人/水群轻快」结构，并在 `humanlike.sections` 末尾注入近因口语锚点；`rpBoost`/群聊下连续 2 轮反问结尾即触发纠偏，并新增日常清单腔（`1. / 首先`）与 AI 客服过度自指抓捕。
+
 ## 0.7.9
 
 - **前缀 KV Cache 命中率优化**：重排 `src/ENV_PROMPT.md`，将静态高复用片段 `{{humanlike.rpBoost}}` 置于动态模块段 `{{humanlike.sections}}` 之前；同时在 `HumanlikeWorld.envPromptVars()` 中按低变化频次到高变化频次固定排序各模块渲染输出（`voice → learn → together → affinity → real → clock → mind → pulse → life → feeling`），减少每轮前缀缓存失效。

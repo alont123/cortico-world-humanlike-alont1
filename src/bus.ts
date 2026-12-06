@@ -5,6 +5,9 @@ export interface HumanlikeBusEvents {
   'affinity:moodImpact': { delta: number; reason: string; isFavored: boolean }
   'affinity:emotionAdded': { account: string; kind: 'happy' | 'upset'; intensity: number; favored: boolean }
   'rhythm:feedback': { accepted: boolean }
+  'life:reached': { target: string; isFavored: boolean }
+  'mind:done': { text: string }
+  'voice:learned': { scene: string; count: number }
 }
 
 type BusHandler<T> = (payload: T) => void

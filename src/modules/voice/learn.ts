@@ -28,6 +28,7 @@ export interface LearnMessage {
   cursor: number
   ts: number
   scene: string
+  groupId?: string
   speakerHash: string
   text: string
   source: string
@@ -161,6 +162,20 @@ function sceneOf(source: string, meta: Record<string, unknown>, senderKey: unkno
   return 'default'
 }
 
+function extractGroupId(meta: Record<string, unknown>, senderKey: unknown): string | undefined {
+  const target = meta.target
+  if (target && typeof target === 'object') {
+    const id = (target as Record<string, unknown>).id
+    if (typeof id === 'string' && id.trim()) return id.trim().slice(0, 24)
+    if (typeof id === 'number' && Number.isSafeInteger(id)) return String(id)
+  }
+  if (typeof meta.group_id === 'number' && Number.isSafeInteger(meta.group_id)) return String(meta.group_id)
+  if (typeof meta.group_id === 'string' && meta.group_id.trim()) return meta.group_id.trim().slice(0, 24)
+  const key = String(senderKey ?? '')
+  const m = key.match(/(?:^|[.:])(?:group|channel)[.:]([^.:]+)/)
+  return m?.[1] ? m[1].slice(0, 24) : undefined
+}
+
 /** 外部事件 → 统一消息；不满足入站/白名单/投递/真人文本口径时返回 null。 */
 export function adaptEvent(
   event: LearnEventLike,
@@ -185,7 +200,9 @@ export function adaptEvent(
   const sender = meta.sender && typeof meta.sender === 'object' ? meta.sender as Record<string, unknown> : {}
   const id = sender.openid ?? meta.sender_id ?? meta.user_id ?? event.senderKey ?? source
   const speakerHash = createHash('sha1').update(String(id)).digest('hex').slice(0, 8)
-  return { cursor, ts, scene: sceneOf(source, meta, event.senderKey), speakerHash, text, source, inbound: true }
+  const scene = sceneOf(source, meta, event.senderKey)
+  const groupId = scene === 'group' ? extractGroupId(meta, event.senderKey) : undefined
+  return { cursor, ts, scene, ...(groupId ? { groupId } : {}), speakerHash, text, source, inbound: true }
 }
 
 /** 本地日期键；越界时区回退 UTC，绝不抛错。 */
@@ -282,6 +299,14 @@ export function ingestMessages(
     scene.speakerDay[capKey] = used + 1
     const bucket = scene.days[day] ?? (scene.days[day] = freshLearnCounts())
     addFeatures(bucket, msg, prev?.ts)
+    if (msg.scene === 'group' && msg.groupId) {
+      const subScene = stateFor(state, `group:${msg.groupId}`)
+      const subBucket = subScene.days[day] ?? (subScene.days[day] = freshLearnCounts())
+      addFeatures(subBucket, msg, prev?.ts)
+      for (const oldDay of Object.keys(subScene.days)) {
+        if (oldDay < cutoff) delete subScene.days[oldDay]
+      }
+    }
     state.last[msg.speakerHash] = { hash, ts: msg.ts }
     scene.candidates.push({
       id: `c${state.nextId++}`,
@@ -344,11 +369,19 @@ export function renderLearnLine(
     .map((item) => item.word)
   const tail = words.length ? `，常带「${words.join(' / ')}」` : ''
   const avgLen = w.count > 0 ? Math.round(w.lenSum / w.count) : 0
-  return `[口风卡 · 近 ${opts.keepDays} 天加权 ${count} 条真人消息（越近越算数）] `
-    + `均长约 ${avgLen} 字，${pct(w.short, w.count)}% 是短句；`
-    + `${pct(w.noEnd, w.count)}% 结尾不点标点；问句占 ${pct(w.question, w.count)}%；`
-    + `${pct(w.rapid, w.count)}% 是连着几条一起发${tail}。`
-    + '学的是节奏，用自己的话现说，别照搬任何一句。'
+  const noEndPct = pct(w.noEnd, w.count)
+  const shortPct = pct(w.short, w.count)
+  const rapidPct = pct(w.rapid, w.count)
+  const cues: string[] = []
+  if (shortPct >= 50 || (avgLen > 0 && avgLen <= 20)) cues.push('说话短脆直接')
+  if (noEndPct >= 40) cues.push('句尾少敲句号')
+  if (rapidPct >= 25) cues.push('想到什么分两三句短发，少用冒号分号')
+  const cueLine = cues.length ? `（节奏参考：${cues.join('、')}）` : ''
+  return `[${scene === 'default' ? '' : `${scene} `}口风卡 · 近 ${opts.keepDays} 天加权 ${count} 条真人消息（越近越算数）] `
+    + `均长约 ${avgLen} 字，${shortPct}% 是短句；`
+    + `${noEndPct}% 结尾不点标点；问句占 ${pct(w.question, w.count)}%；`
+    + `${rapidPct}% 是连着几条一起发${tail}。`
+    + `${cueLine}学的是节奏，用自己的话现说，别照搬任何一句。`
 }
 
 export interface GateResult {

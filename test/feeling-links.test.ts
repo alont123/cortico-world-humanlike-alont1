@@ -383,3 +383,103 @@ test('0.7.9 Studio overview.voice 与 voiceAction 开关控制', async (t) => {
   assert.equal(ov2.voice?.learnEnabled, true)
   await w.stop()
 })
+
+test('0.7.9.1 AgencyEngine activeSceneMode 识别 group / work / private', (t) => {
+  const dir = scratch(t)
+  const agency = new AgencyEngine(dir)
+  assert.equal(agency.activeSceneMode(), 'private')
+  agency.touchChannel('qq-official.group:999', '哈哈')
+  assert.equal(agency.activeSceneMode(), 'group')
+  agency.touchChannel('qq-official.c2c:111', '帮我看下 PR #1 的 typecheck 报错')
+  assert.equal(agency.activeSceneMode(), 'work')
+  agency.touchChannel('qq-official.c2c:111', '晚上吃啥呀')
+  assert.equal(agency.activeSceneMode(), 'private')
+})
+
+test('0.7.9.1 OutputTap 哨兵检测前摇与普通英文词，且 work 模式放行英文词', async (t) => {
+  const dir = scratch(t)
+  const w = new HumanlikeWorld({
+    cfg: worldCfg({}),
+    dataDir: dir,
+    timezone: 'Asia/Shanghai',
+  })
+  const tap = w.outputTap()!
+  tap.onEvent({ type: 'text', text: '简单说：这个问题 overnight 就能搞定' } as never)
+  tap.onRoundEnd?.()
+  assert.ok(w.styleFatigueHint().includes('说话前摇'))
+  const ov = await studioOf(w)('overview') as { aiClicheHits: number }
+  assert.equal(ov.aiClicheHits, 1)
+  await w.stop()
+})
+
+test('0.7.9.1 Studio previewPrompt 前缀体检输出 warnings', async (t) => {
+  const dir = scratch(t)
+  const w = new HumanlikeWorld({
+    cfg: {
+      ...worldCfg({ real: true, clock: true }),
+      customPrompt: '绝不这样，不许那样，禁止这个，严禁那个。使用 [概况-细节-原因] 格式。' + '测试'.repeat(420),
+    },
+    dataDir: dir,
+    timezone: 'Asia/Shanghai',
+  })
+  const res = await studioOf(w)('previewPrompt') as { warnings: string[] }
+  assert.ok(res.warnings.length >= 3)
+  assert.ok(res.warnings.some((x) => x.includes('OutputTap')))
+  assert.ok(res.warnings.some((x) => x.includes('real 与 clock')))
+  await w.stop()
+})
+
+test('0.7.9.1 弱 RP 专项：连续 2 轮问号触发纠偏，近因锚点与清单腔哨兵生效', async (t) => {
+  const dir = scratch(t)
+  const w = new HumanlikeWorld({
+    cfg: { ...worldCfg({}), rpBoost: true },
+    dataDir: dir,
+    timezone: 'Asia/Shanghai',
+  })
+  const vars = await w.envPromptVars()
+  assert.ok(vars['humanlike.sections']?.includes('回话前记住'))
+
+  const tap = w.outputTap()!
+  tap.onEvent({ type: 'text', text: '你今天吃饭了吗？' } as never)
+  tap.onRoundEnd?.()
+  tap.onEvent({ type: 'text', text: '晚上几点睡呀？' } as never)
+  tap.onRoundEnd?.()
+  assert.ok(w.styleFatigueHint().includes('反问句'))
+
+  tap.onEvent({ type: 'text', text: '1. 先休息一下' } as never)
+  tap.onRoundEnd?.()
+  assert.ok(w.styleFatigueHint().includes('序号清单'))
+
+  tap.onEvent({
+    type: 'response.output_item.done',
+    item: {
+      type: 'function_call',
+      status: 'completed',
+      name: 'console_send',
+      arguments: JSON.stringify({ text: '我没手没伞，给不了你一个能牵的人。' }),
+    },
+  } as never)
+  tap.onRoundEnd?.()
+  assert.ok(w.styleFatigueHint().includes('无实体'))
+  await w.stop()
+})
+
+test('0.7.9.1 扩展内完全联动：mind done 通过总线写入 mind→feeling 联动日志', async (t) => {
+  const dir = scratch(t)
+  const w = new HumanlikeWorld({
+    cfg: worldCfg({ feeling: true, mind: true }),
+    dataDir: dir,
+    timezone: 'Asia/Shanghai',
+  })
+  const mind = w.tools().find((x) => x.name === 'humanlike_mind')!
+  assert.ok(mind)
+  await mind.handler({ action: 'want', text: '买一杯热拿铁', why: '天冷想喝点热的' }, {} as never)
+  const listRes = String(await mind.handler({ action: 'list' }, {} as never))
+  const itemId = listRes.match(/\[([^\]]+)\]/)?.[1] ?? 'm1'
+  const doneRes = String(await mind.handler({ action: 'done', id: itemId, outcome: '喝完很满足' }, {} as never))
+  assert.ok(doneRes.includes('了了'), doneRes)
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  const ov = await studioOf(w)('overview') as { feeling: { links: Array<{ kind: string }> } }
+  assert.ok(ov.feeling.links.some((l) => l.kind === 'mind→feeling'))
+  await w.stop()
+})
