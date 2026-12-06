@@ -107,7 +107,7 @@ export class LifeWorld implements World {
   /** 好感度账本，用来挑"想找谁" */
   private readonly affinityFile: string;
 
-  constructor(private readonly opts: { cfg: LifeConfigSection; dataDir: string; timezone: string; affinityCfg?: AffinityConfigSection; rhythm?: RhythmScheduler; crossWorld?: CrossWorldAggregator; moodOverride?: () => string | null; onReachOut?: (info: { target: string; isFavored: boolean }) => void }) {
+  constructor(private readonly opts: { cfg: LifeConfigSection; dataDir: string; timezone: string; affinityCfg?: AffinityConfigSection; rhythm?: RhythmScheduler; crossWorld?: CrossWorldAggregator; moodOverride?: () => string | null; onReachOut?: (info: { target: string; isFavored: boolean }) => void; desireProvider?: () => { boost: number; cue: string } }) {
     this.file = join(opts.dataDir, 'life.json');
     this.affinityFile = join(opts.dataDir, 'affinity.json');
     this.writer = createDebouncedJsonWriter(this.file, 500, 1)
@@ -664,10 +664,11 @@ export class LifeWorld implements World {
       // 结合开口效用分、交情深度与静默时长做软加权排序（避免只看单一维度）
       const maxScore = Math.max(1, this.opts.affinityCfg?.maxScore ?? 100);
       const silences = this.rhythm?.status().silences ?? 0;
+      const desireBoost = this.opts.desireProvider?.().boost ?? 0;
       const rankOf = (t: ReachTarget): number => {
         const u = computeUtility({
           source: 'contact',
-          salience: Math.min(1, 0.35 + Math.min(t.silentHours, 72) / 120),
+          salience: Math.min(1, 0.35 + desireBoost + Math.min(t.silentHours, 72) / 120),
           closeness: Math.max(0.1, Math.min(1, t.score / maxScore)),
           minutesSinceUser: Math.round(t.silentHours * 60),
           unanswered: silences,
@@ -677,7 +678,8 @@ export class LifeWorld implements World {
       cands.sort((a, b) => rankOf(b) - rankOf(a));
       const top = cands.slice(0, 3);
       if (!top.length) return null;
-      if (automatic && (cfg.reachChance <= 0 || Math.random() >= cfg.reachChance)) return null;
+      const effectiveChance = cfg.reachChance <= 0 ? 0 : Math.min(1, cfg.reachChance + desireBoost);
+      if (automatic && (effectiveChance <= 0 || Math.random() >= effectiveChance)) return null;
       return top[Math.floor(Math.random() * top.length)]!;
     } catch { return null; }
   }
@@ -707,7 +709,9 @@ export class LifeWorld implements World {
     const gap = Number.isFinite(target.silentHours)
       ? `距记录中的上次交流 ${Math.round(target.silentHours * 60)} 分钟`
       : '未记录上次交流时间';
+    const desire = this.opts.desireProvider?.() ?? { boost: 0, cue: '' };
     const text = `主动搭话检查选中 ${target.qq}：${this.relationship(target)}；${gap}。`
+      + (desire.cue ? `\n当前表达动机：${desire.cue}（顺口可以聊这个，不想提就随你）。` : '')
       + `可以自行决定是否${this.reachSendHint(target.qq)}。无需先调用 humanlike_affinity_get。`;
     const reservation = this.rhythm?.reserve({ naturalShare: this.rhythm.naturalShareAllowed() })
     if (reservation && !reservation.allowed) return

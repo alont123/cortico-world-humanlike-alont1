@@ -40,6 +40,8 @@ interface AgencyData {
   lastTidyAt?: number
   closure: Record<string, ClosureState>
   overnightEcho?: { day: string; note: string; consumed?: boolean }
+  preferences?: string[]
+  footprints?: Array<{ kind: string; summary: string; at: number }>
 }
 
 /** 归一化话题键：去空白与标点取前 16 字，用于 6 小时同话题防复读。 */
@@ -86,6 +88,12 @@ export class AgencyEngine {
       overnightEcho: raw.overnightEcho && typeof raw.overnightEcho.day === 'string' && typeof raw.overnightEcho.note === 'string'
         ? { day: raw.overnightEcho.day, note: raw.overnightEcho.note.slice(0, 60), consumed: Boolean(raw.overnightEcho.consumed) }
         : undefined,
+      preferences: Array.isArray(raw.preferences)
+        ? raw.preferences.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 5)
+        : [],
+      footprints: Array.isArray(raw.footprints)
+        ? raw.footprints.filter((x) => Boolean(x && typeof x.summary === 'string' && Number.isFinite(x.at))).slice(-4)
+        : [],
     }
   }
 
@@ -398,16 +406,87 @@ export class AgencyEngine {
     return echo.note
   }
 
-  /** 前缀注入（仅在真有未探索念头、待分享口袋或隔夜余温时才占 1-2 行，平时零占位）。 */
+  /** 记录一条跨渠道轻足迹（如刚发空间、读文件、画图），12 小时内跨私聊/群聊共享同一段在场时间线。 */
+  recordFootprint(kind: string, summary: string, now = this.now()): void {
+    const clean = summary.trim().slice(0, 48)
+    if (!clean) return
+    const list = (this.data.footprints ?? []).filter((f) => now - f.at <= 12 * 3_600_000)
+    const last = list[list.length - 1]
+    if (last && last.summary === clean && now - last.at <= 5 * 60_000) return
+    list.push({ kind, summary: clean, at: now })
+    this.data.footprints = list.slice(-4)
+    this.save()
+  }
+
+  /** 每周（7 天）蒸馏近期正反馈最高的话题，沉淀为长期个人偏好画像。 */
+  tidyAndDistillPreferences(now = this.now(), force = false): string[] {
+    if (!force && !this.isTidyDue(now)) return this.data.preferences ?? []
+    const hot = this.distillHotTopics(5).map((h) => h.topic)
+    if (hot.length) {
+      const merged = [...new Set([...hot, ...(this.data.preferences ?? [])])].slice(0, 5)
+      this.data.preferences = merged
+    }
+    this.data.lastTidyAt = now
+    this.save()
+    return this.data.preferences ?? []
+  }
+
+  /** 自由时间自主行动建议：有未探索念头就去查并存口袋，否则围绕长期偏好自找乐子或记短碎碎念。 */
+  freeTimeSuggestion(now = this.now()): string {
+    this.prune(now)
+    const idea = this.data.ideas[0]
+    if (idea) {
+      return `手头留着个想翻翻的念头「${idea.topic}」——可以趁现在查一下，有意思的话顺手存进待分享口袋（humanlike_agency action="stash"），没兴致就先放着。`
+    }
+    const pref = (this.data.preferences ?? [])[0]
+    if (pref) {
+      return `也可以围绕你最近偏爱的「${pref}」随便翻点新东西，或把今天印象最深的小事记成一句短碎碎念（humanlike_pulse action="note"）。`
+    }
+    return '也可以把今天印象最深的一件小事记成一句短碎碎念（humanlike_pulse action="note"），或者什么都不做直接发呆。'
+  }
+
+  /** 表达欲与开口动机：有热乎分享物或未消化隔夜余温时，给主动搭话提供真实由头与轻微加权。 */
+  desireToSpeak(now = this.now()): { boost: number; cue: string } {
+    this.prune(now)
+    const share = this.pickShareable(now)
+    if (share) {
+      return {
+        boost: 0.25,
+        cue: `手头攒着个想分享的小发现「${share.topic}」：${share.content}`,
+      }
+    }
+    const echo = this.data.overnightEcho
+    if (echo && !echo.consumed) {
+      const today = localDayKey(now, this.timezone)
+      if (echo.day < today) {
+        return {
+          boost: 0.15,
+          cue: `还留着一点昨晚的余温：${echo.note}`,
+        }
+      }
+    }
+    return { boost: 0, cue: '' }
+  }
+
+  /** 前缀注入（仅在真有未探索念头、待分享口袋、隔夜余温、足迹或偏好时才占 1-3 行，平时零占位）。 */
   toPromptSection(now = this.now()): string {
     this.prune(now)
+    if (this.isTidyDue(now)) this.tidyAndDistillPreferences(now)
     const shareable = this.pickShareable(now)
     const idea = this.data.ideas[0]
     const echo = this.consumeOvernightEcho(now)
-    if (!shareable && !idea && !echo) return ''
+    const footprints = (this.data.footprints ?? []).filter((f) => now - f.at <= 12 * 3_600_000).slice(-3)
+    const prefs = (this.data.preferences ?? []).slice(0, 3)
+    if (!shareable && !idea && !echo && !footprints.length && !prefs.length) return ''
     const lines: string[] = ['## 念头与待分享口袋（仅供参考，找自然时机再用，不要硬塞）']
     if (echo) {
       lines.push(`- 昨晚还留着的一点余温（刚醒来顺口记得即可，不硬提）：${echo}`)
+    }
+    if (footprints.length) {
+      lines.push(`- 今天刚干过的小事：${footprints.map((f) => f.summary).join('；')}`)
+    }
+    if (prefs.length) {
+      lines.push(`- 近期慢慢养成的偏爱话题：${prefs.join(' / ')}`)
     }
     if (shareable) {
       lines.push(`- 攒着想找机会聊的一件事（id=${shareable.id}）：「${shareable.topic}」——${shareable.content}（聊完可调 humanlike_agency action="shared" 划掉）`)

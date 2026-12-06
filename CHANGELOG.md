@@ -1,5 +1,17 @@
 <!-- Owner: src/world.ts and src/definition.ts -->
 
+## 0.9.0
+
+- **长期兴趣偏好蒸馏（`AgencyEngine.tidyAndDistillPreferences`）**：按 7 天周期自动把近期正反馈最高的互动话题沉淀为长期个人偏好画像，持久化至 `agency.json`，反哺自由时间探索建议与日常前缀暗线。
+- **跨渠道在场时间线（`OutputHygiene → HumanlikeBus → AgencyEngine`）**：零耦合监听 `qqbot_qzone_post`、`qqbot_read_file`、`qqbot_send_file`、`qqbot_sticker_save`、画图等关键动作，自动沉淀 12 小时内跨私聊/群聊共享的轻量行为足迹，避免私聊忘了刚在群里或空间干过的事。
+- **群内角色关系网（`AffinityWorld` `GroupVibe.roles`）**：`humanlike_group_vibe` 新增 `roleMember` / `roleLabel` 参数（每群最多记 8 位熟人角色标签），并在进入对应群聊时按需注入极简「群内角色印象」行（不常驻私聊，零冗余 token）。
+
+## 0.8.1
+
+- **自主行动闭环（`mind.freetime` ↔ `AgencyEngine`）**：新增 `AgencyEngine.freeTimeSuggestion()`，在自由时间优先引导去探索口袋里攒着的 `ideas` 并将好玩发现存入待分享口袋（`stash`），无念头时则可随手记一句今日短碎碎念或发呆。
+- **动机驱动的主动开口（`life.reach` ↔ `AgencyEngine.desireToSpeak`）**：当待分享口袋有热乎内容（`+0.25`）或有未消化隔夜余温（`+0.15`）时，自动抬高对应候选人的 `utility` 与开口概率，并在 `life.reach` 唤醒事件中附带具体表达动机，从“纯抽签”升级为“有话想说才找你”。
+- **自主脾气与边界感**：在 `RP_BOOST_TEXT` 中补入明确的情绪边界引导，允许情绪低落、被惹烦或遇到敷衍复读时不必强装好学生，可短回、吐槽或直说不想聊。
+
 ## 0.8.0
 
 - **分群独立口风卡（`voice/learn.ts` & `VoiceWorld`）**：自动学话同步群聊入站消息时，按 `group:<群号>` 单独累积统计日桶；进入该群对话且样本攒够门槛时自动优先使用该群专属口风卡，未攒够时平滑回退到全局 `group` 口风卡，解决工作群与吹水群串味问题。

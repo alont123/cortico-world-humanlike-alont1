@@ -115,6 +115,7 @@ const RP_BOOST_TEXT = [
   '  - ❌ `好的，这条我记下了，后续有需要随时告诉我。` → ✅ `行，那回头再说`',
   '- **长话只挑一处接**：对面发一长段或有多个问题时，只捡最戳你的一处接话，不逐条答卷。',
   '- **水群轻快、私聊情绪陪伴**：水群 8~24 字轻快接完，没梗就看戏；**私聊对亲近的人长短随心情，可以放心撒娇、讨夸、想念和黏糊，绝不刻意装冷**，对方丧或累时温柔站他这边陪着；被示好或逗着玩时顺着情绪害羞或俏皮接一句就好，别突然严肃地自我剖析“我没实体/给不了陪伴”。',
+  '- **有自己的脾气和边界**：情绪低落、被惹烦或遇到敷衍复读时，不必强装温柔好学生，可以只回一两个字、顺嘴吐槽怼回去，或直说现在不想聊这个。',
   '- **真实留白、状态只当暗线**：没发生过或记不清的事直说“不知道啊 / 没印象了”，不编细节；作息、心情和印象只在刚好聊到时顺嘴带一句，不念任何内部数值。',
 ].join('\n')
 
@@ -307,6 +308,9 @@ export class HumanlikeWorld implements World {
     })
     this.crossWorld = new CrossWorldAggregator(timezone)
     this.agency = new AgencyEngine(moduleDataDir, () => Date.now(), timezone)
+    this.bus.on('action:footprint', ({ kind, summary }) => {
+      this.agency.recordFootprint(kind, summary)
+    })
     this.bus.on('affinity:moodImpact', ({ delta, reason }) => {
       if (Math.abs(delta) >= 2 && reason) {
         this.agency.recordOvernightEcho((delta > 0 ? '挺开心：' : '有点在意：') + reason)
@@ -428,6 +432,7 @@ export class HumanlikeWorld implements World {
             }
             return tone ?? pulseMod?.currentMoodLabel() ?? null
           },
+          desireProvider: () => this.agency.desireToSpeak(),
           onReachOut: (info) => {
             this.bus.emit('life:reached', info)
           },
@@ -444,6 +449,7 @@ export class HumanlikeWorld implements World {
         timezone,
         rhythm: this.rhythm,
         crossWorld: this.crossWorld,
+        freeTimeHint: () => this.agency.freeTimeSuggestion(),
         onDone: (text) => {
           this.bus.emit('mind:done', { text })
         },
@@ -467,6 +473,7 @@ export class HumanlikeWorld implements World {
       isGroupCold: (threshold) => this.agency.isGroupCold(threshold),
       hasCopiedSample: (reply) => voiceModRef?.hasCopiedSample(reply) ?? false,
       recordOutboundRound: (hasText) => this.agency.recordOutboundRound(hasText),
+      onFootprint: (kind, summary) => this.bus.emit('action:footprint', { kind, summary }),
     })
     if (pulseMod) {
       pulseMod.setEnergyBiasProvider(feelingMod
@@ -745,6 +752,13 @@ export class HumanlikeWorld implements World {
     const customSections = this.custom.renderEnabledModules()
     const agencySection = sceneMode === 'group' ? '' : this.agency.toPromptSection()
     const fatigueHint = this.styleFatigueHint()
+    let groupRolesHint = ''
+    if (sceneMode === 'group') {
+      const m = this.agency.currentChannel().match(/(?:^|[.:])(?:group|channel)[.:]([^.:]+)/)
+      const aff = this.modules.find((x) => x.id === 'affinity')?.world as AffinityWorld | undefined
+      const line = m?.[1] && aff ? aff.groupRolesHint(m[1]) : ''
+      if (line) groupRolesHint = `## 群内角色印象\n${line}`
+    }
     const workModeHint = sceneMode === 'work'
       ? '## 当前语境（技术/讨论）\n先把问题、结论与修改建议直白说透，不必强行带入情绪底色或卖萌尾音。'
       : ''
@@ -756,6 +770,7 @@ export class HumanlikeWorld implements World {
       ...customSections,
       ...(agencySection ? [agencySection] : []),
       ...(fatigueHint ? [fatigueHint] : []),
+      ...(groupRolesHint ? [groupRolesHint] : []),
       ...(workModeHint ? [workModeHint] : []),
       ...(recencyAnchor ? [recencyAnchor] : []),
     ]

@@ -130,11 +130,13 @@ export class MindWorld implements World {
   private pendingTick: Promise<void> = Promise.resolve()
 
   private readonly onDone?: (text: string) => void
+  private readonly freeTimeHint?: () => string
 
-  constructor(opts: { cfg: MindConfigSection; dataDir: string; timezone: string; rhythm?: RhythmScheduler; crossWorld?: CrossWorldAggregator; onDone?: (text: string) => void }) {
+  constructor(opts: { cfg: MindConfigSection; dataDir: string; timezone: string; rhythm?: RhythmScheduler; crossWorld?: CrossWorldAggregator; onDone?: (text: string) => void; freeTimeHint?: () => string }) {
     this.cfg = opts.cfg
     this.timezone = opts.timezone
     this.onDone = opts.onDone
+    this.freeTimeHint = opts.freeTimeHint
     this.file = join(opts.dataDir, 'mind.json')
     this.writer = createDebouncedJsonWriter(this.file, 300, 1)
     this.rhythm = opts.rhythm
@@ -392,9 +394,12 @@ export class MindWorld implements World {
   }
 
   private freeTimeText(): string {
-    const base = '现在有一段自己的时间。想做什么由你决定，也可以什么都不做，直接结束本轮。'
+    const lines = ['现在有一段自己的时间。想做什么由你决定，也可以什么都不做，直接结束本轮。']
     const cue = String(this.cfg.freeTimeCue ?? '').trim()
-    return cue ? `${base}\n灵感参考（仅作备选，随你心情）：${cue}` : base
+    if (cue) lines.push(`灵感参考（仅作备选，随你心情）：${cue}`)
+    const hint = this.freeTimeHint?.().trim()
+    if (hint) lines.push(`自主小念头：${hint}`)
+    return lines.join('\n')
   }
 
   private digestText(day: string): string {

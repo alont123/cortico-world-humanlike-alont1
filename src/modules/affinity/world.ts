@@ -67,6 +67,8 @@ export interface GroupVibe {
   vibe?: string;
   /** 常玩梗、活跃规律或雷区，最多 60 字 */
   notes?: string;
+  /** 群内熟人角色标签（最多 8 人，如 { "云朵": "架构大佬" }），仅对应群聊按需加载 */
+  roles?: Record<string, string>;
   updatedAt: string;
 }
 
@@ -946,6 +948,8 @@ export class AffinityWorld implements World {
           name: { type: 'string', description: 'set 可选：群名或备注（最多 24 字；传空串清除）。' },
           vibe: { type: 'string', description: 'set 可选：群画风/气氛（如：摸鱼游戏群、爱阴阳反串，最多 40 字；传空串清除）。' },
           notes: { type: 'string', description: 'set 可选：常玩梗、活跃习惯或雷区（最多 60 字；传空串清除）。' },
+          roleMember: { type: 'string', description: 'set 可选：群内熟人名字/称呼（最多 16 字），配合 roleLabel 记下他在群里的角色。' },
+          roleLabel: { type: 'string', description: 'set 可选：该群友的角色标签（如：架构大佬、开黑搭子，最多 20 字；传空串删除）。' },
         },
         required: ['action'],
       },
@@ -968,6 +972,8 @@ export class AffinityWorld implements World {
           const parts = [`群 ${g.name ? `${g.name}(${gid})` : gid}`];
           if (g.vibe) parts.push(`画风：${g.vibe}`);
           if (g.notes) parts.push(`梗与雷区：${g.notes}`);
+          const roleLine = formatGroupRoles(g.roles);
+          if (roleLine) parts.push(`群内角色：${roleLine}`);
           return parts.join('\n');
         }
         if (action === 'set') {
@@ -984,20 +990,53 @@ export class AffinityWorld implements World {
             const v = args.notes.replace(/\s+/g, ' ').trim().slice(0, 60);
             if (v) cur.notes = v; else delete cur.notes;
           }
+          if (typeof args.roleMember === 'string') {
+            const member = args.roleMember.replace(/\s+/g, ' ').trim().slice(0, 16);
+            if (member) {
+              const roles = { ...(cur.roles ?? {}) };
+              const label = typeof args.roleLabel === 'string' ? args.roleLabel.replace(/\s+/g, ' ').trim().slice(0, 20) : '';
+              if (label) {
+                roles[member] = label;
+                const keys = Object.keys(roles);
+                if (keys.length > 8) delete roles[keys[0]!];
+              } else {
+                delete roles[member];
+              }
+              if (Object.keys(roles).length) cur.roles = roles;
+              else delete cur.roles;
+            }
+          }
           cur.updatedAt = nowIso(this.opts.timezone);
-          if (!cur.name && !cur.vibe && !cur.notes) {
+          if (!cur.name && !cur.vibe && !cur.notes && !cur.roles) {
             delete groups[gid];
             this.save();
             return `已清空群 ${gid} 的氛围卡。`;
           }
           groups[gid] = cur;
           this.save();
-          return `已更新群 ${cur.name ? `${cur.name}(${gid})` : gid} 氛围卡：${cur.vibe || '（无画风）'}${cur.notes ? `；${cur.notes}` : ''}。`;
+          const roleSummary = formatGroupRoles(cur.roles);
+          return `已更新群 ${cur.name ? `${cur.name}(${gid})` : gid} 氛围卡：${cur.vibe || '（无画风）'}${cur.notes ? `；${cur.notes}` : ''}${roleSummary ? `；角色：${roleSummary}` : ''}。`;
         }
         return '[bad input] action 只支持 get、set、list';
       },
     };
   }
+
+  /** 返回指定群聊的极简角色关系网一行（未记过返回空串，零 token 占用）。 */
+  groupRolesHint(groupId: string): string {
+    const gid = normalizeAccountId(groupId);
+    if (!gid) return '';
+    return formatGroupRoles(this.data.groups?.[gid]?.roles);
+  }
+}
+
+function formatGroupRoles(roles: Record<string, string> | undefined): string {
+  if (!roles || typeof roles !== 'object') return '';
+  return Object.entries(roles)
+    .filter(([k, v]) => k && v)
+    .slice(0, 8)
+    .map(([k, v]) => `${k}(${v})`)
+    .join('、');
 }
 
 /** 全部工具的声明;自描述要列出 tools() 能返回的每一个。 */
@@ -1068,6 +1107,8 @@ export function affinityToolDecls(cfg: AffinityConfigSection, favoredId: number 
         name: { type: 'string', description: 'set 可选：群名或备注（最多 24 字；传空串清除）。' },
         vibe: { type: 'string', description: 'set 可选：群画风/气氛（如：摸鱼游戏群、爱阴阳反串，最多 40 字；传空串清除）。' },
         notes: { type: 'string', description: 'set 可选：常玩梗、活跃习惯或雷区（最多 60 字；传空串清除）。' },
+        roleMember: { type: 'string', description: 'set 可选：群内熟人名字/称呼（最多 16 字），配合 roleLabel 记下他在群里的角色。' },
+        roleLabel: { type: 'string', description: 'set 可选：该群友的角色标签（如：架构大佬、开黑搭子，最多 20 字；传空串删除）。' },
       },
       required: ['action'],
     },

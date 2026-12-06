@@ -5,9 +5,11 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 
 import { AgencyEngine } from '../src/agency.ts'
+import { HUMANLIKE_DEFAULTS, HUMANLIKE_MODULES_DEFAULTS } from '../src/config.ts'
 import { VOICE_DEFAULTS } from '../src/modules/voice/config.ts'
 import { adaptEvent, ingestMessages } from '../src/modules/voice/learn.ts'
 import { VoiceWorld } from '../src/modules/voice/world.ts'
+import { HumanlikeWorld } from '../src/world.ts'
 
 function scratch(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), 'humanlike-agency-voice-'))
@@ -103,4 +105,90 @@ test('0.8.0 VoiceWorld 分群独立口风卡优先于通用 group 卡并平滑�
   active = 'qq-official.group:99999'
   const v2 = vw.envPromptVars()
   assert.ok(v2['voice.summary']?.includes('[group 口风卡'))
+})
+
+test('0.8.1 AgencyEngine freeTimeSuggestion 与 desireToSpeak 自主闭环', (t) => {
+  const dir = scratch(t)
+  let now = Date.parse('2026-12-06T22:00:00+08:00')
+  const agency = new AgencyEngine(dir, () => now, 'Asia/Shanghai')
+
+  // 无念头时给出短碎碎念建议，表达欲为 0
+  assert.ok(agency.freeTimeSuggestion().includes('短碎碎念'))
+  assert.equal(agency.desireToSpeak().boost, 0)
+
+  // 有未探索念头时，自由时间优先引导去查并存口袋
+  agency.addIdea('捏捏库架构', '群里刚聊到')
+  assert.ok(agency.freeTimeSuggestion().includes('捏捏库架构'))
+
+  // 存进分享口袋后，产生 0.25 表达欲与具体由头
+  agency.addPocket('捏捏库架构', '发现它把总线拆得很干净')
+  const d1 = agency.desireToSpeak()
+  assert.equal(d1.boost, 0.25)
+  assert.ok(d1.cue.includes('捏捏库架构'))
+})
+
+test('0.9.0 AgencyEngine 每周偏好蒸馏、跨渠道行为足迹与 OutputTap 总线连贯性', async (t) => {
+  const dir = scratch(t)
+  const agency = new AgencyEngine(dir)
+  agency.recordTopicFeedback('独立游戏开发', true)
+  agency.recordTopicFeedback('独立游戏开发', true)
+  const prefs = agency.tidyAndDistillPreferences(Date.now(), true)
+  assert.ok(prefs.includes('独立游戏开发'))
+  assert.ok(agency.freeTimeSuggestion().includes('独立游戏开发'))
+
+  agency.recordFootprint('qzone', '刚发了一条 QQ 空间说说')
+  const sec = agency.toPromptSection()
+  assert.ok(sec.includes('今天刚干过的小事：刚发了一条 QQ 空间说说'))
+  assert.ok(sec.includes('近期慢慢养成的偏爱话题：独立游戏开发'))
+
+  // 端到端验证 OutputTap -> Bus -> AgencyEngine 足迹联动
+  const w = new HumanlikeWorld({
+    cfg: { ...HUMANLIKE_DEFAULTS, modules: { ...HUMANLIKE_MODULES_DEFAULTS } },
+    dataDir: dir,
+    timezone: 'Asia/Shanghai',
+  })
+  const tap = w.outputTap()!
+  tap.onEvent({
+    type: 'response.output_item.done',
+    item: { type: 'function_call', status: 'completed', name: 'qqbot_read_file', arguments: '{}' },
+  } as never)
+  tap.onRoundEnd?.()
+  const vars = await w.envPromptVars()
+  assert.ok(vars['humanlike.sections']?.includes('刚读过一份 QQ 文件'))
+  await w.stop()
+})
+
+test('0.9.0 AffinityWorld 群内角色关系网读写与群聊按需注入', async (t) => {
+  const dir = scratch(t)
+  const w = new HumanlikeWorld({
+    cfg: { ...HUMANLIKE_DEFAULTS, compactTools: false, modules: { ...HUMANLIKE_MODULES_DEFAULTS, affinity: true } },
+    dataDir: dir,
+    timezone: 'Asia/Shanghai',
+  })
+  const vibe = w.tools().find((x) => x.name === 'humanlike_group_vibe')!
+  assert.ok(vibe)
+  const setRes = String(await vibe.handler({
+    action: 'set',
+    groupId: '1139198053',
+    name: '捏捏库项目开发组',
+    vibe: '正经开发兼吐槽',
+    roleMember: '云朵',
+    roleLabel: '架构审查大佬',
+  }, {} as never))
+  assert.ok(setRes.includes('云朵(架构审查大佬)'))
+
+  // 进入该群后，群聊精简前缀中自动附带群内角色印象
+  await w.onEvent({
+    cursor: 1,
+    ts: new Date().toISOString(),
+    source: 'qqbot',
+    type: 'qq.message',
+    origin: 'external',
+    senderKey: 'group:1139198053',
+    text: '大家好',
+  } as never)
+  const vars = await w.envPromptVars()
+  assert.ok(vars['humanlike.sections']?.includes('群内角色印象'))
+  assert.ok(vars['humanlike.sections']?.includes('云朵(架构审查大佬)'))
+  await w.stop()
 })

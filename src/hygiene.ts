@@ -6,6 +6,7 @@ export interface HygieneDeps {
   isGroupCold: (threshold?: number) => boolean
   hasCopiedSample: (reply: string) => boolean
   recordOutboundRound: (hasText: boolean) => void
+  onFootprint?: (kind: 'qzone' | 'file' | 'sticker' | 'draw', summary: string) => void
 }
 
 /** 零成本输出表达卫生哨兵：检测 AI 腔、前摇、无实体免责声明、网文旁白与句尾书面句号。 */
@@ -129,6 +130,7 @@ export class OutputHygiene {
             const name = typeof ev.item.name === 'string' ? ev.item.name : ''
             if (name.toLowerCase().includes('sticker')) roundUsedSticker = true
             else if (name && !/(?:^|_)send(?:_|$)|reply/i.test(name)) roundCalledReadTool = true
+            emitFootprintIfMatched(name, this.deps.onFootprint)
             if (/(?:^|_)send(?:_|$)|reply/i.test(name) && typeof ev.item.arguments === 'string') {
               try {
                 const parsed = JSON.parse(ev.item.arguments) as Record<string, unknown>
@@ -191,4 +193,17 @@ export class OutputHygiene {
       },
     }
   }
+}
+
+function emitFootprintIfMatched(
+  toolName: string,
+  emit?: (kind: 'qzone' | 'file' | 'sticker' | 'draw', summary: string) => void,
+): void {
+  if (!emit || !toolName) return
+  const low = toolName.toLowerCase()
+  if (low.includes('qzone_post')) emit('qzone', '刚发了一条 QQ 空间说说')
+  else if (low.includes('read_file')) emit('file', '刚读过一份 QQ 文件')
+  else if (low.includes('send_file')) emit('file', '刚给别人发了份 QQ 文件')
+  else if (low.includes('sticker_save')) emit('sticker', '刚收藏了张新表情包')
+  else if (low.includes('draw')) emit('draw', '刚画了张图')
 }

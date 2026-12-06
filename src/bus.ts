@@ -8,6 +8,7 @@ export interface HumanlikeBusEvents {
   'life:reached': { target: string; isFavored: boolean }
   'mind:done': { text: string }
   'voice:learned': { scene: string; count: number }
+  'action:footprint': { kind: 'qzone' | 'file' | 'sticker' | 'draw'; summary: string }
 }
 
 type BusHandler<T> = (payload: T) => void

@@ -117,6 +117,14 @@
           "notes": {
             "type": "string",
             "description": "set 可选：常玩梗、活跃习惯或雷区（最多 60 字；传空串清除）。"
+          },
+          "roleMember": {
+            "type": "string",
+            "description": "set 可选：群内熟人名字/称呼（最多 16 字），配合 roleLabel 记下他在群里的角色。"
+          },
+          "roleLabel": {
+            "type": "string",
+            "description": "set 可选：该群友的角色标签（如：架构大佬、开黑搭子，最多 20 字；传空串删除）。"
           }
         },
         "required": [
@@ -969,6 +977,14 @@
           "notes": {
             "type": "string",
             "description": "set 可选：常玩梗、活跃习惯或雷区（最多 60 字；传空串清除）。"
+          },
+          "roleMember": {
+            "type": "string",
+            "description": "set 可选：群内熟人名字/称呼（最多 16 字），配合 roleLabel 记下他在群里的角色。"
+          },
+          "roleLabel": {
+            "type": "string",
+            "description": "set 可选：该群友的角色标签（如：架构大佬、开黑搭子，最多 20 字；传空串删除）。"
           }
         },
         "required": [
