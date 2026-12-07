@@ -504,7 +504,7 @@ export class AffinityWorld implements World {
       lastAt: string;
       emotions: Array<{ kind: 'happy' | 'upset'; intensity: number; reason: string; peakAt: string; index: number }>;
     }>;
-    groups: Array<{ id: string; name: string; vibe: string; notes: string; updatedAt: string }>;
+    groups: Array<{ id: string; name: string; vibe: string; notes: string; updatedAt: string; roles: Record<string, string> }>;
   } {
     const favoredId = normalizeAccountId(this.opts.cfg.favoredId);
     const tiers = this.tiers();
@@ -539,6 +539,7 @@ export class AffinityWorld implements World {
       vibe: g.vibe ?? '',
       notes: g.notes ?? '',
       updatedAt: g.updatedAt ?? '',
+      roles: { ...(g.roles ?? {}) },
     }));
     return { favoredId, people, groups };
   }
@@ -1027,6 +1028,44 @@ export class AffinityWorld implements World {
     const gid = normalizeAccountId(groupId);
     if (!gid) return '';
     return formatGroupRoles(this.data.groups?.[gid]?.roles);
+  }
+
+  /** Studio 面板：新增或更新某群内的角色标签。 */
+  upsertGroupRole(groupId: string, member: string, label: string): string {
+    const gid = normalizeAccountId(groupId);
+    const m = String(member ?? '').trim().slice(0, 24);
+    const l = String(label ?? '').trim().slice(0, 20);
+    if (!gid || !m || !l) throw new Error('群号、成员名与角色标签均不能为空');
+    this.data.groups ??= {};
+    const cur = this.data.groups[gid] ?? { vibe: '', topics: [], updatedAt: new Date().toISOString() };
+    const roles = { ...(cur.roles ?? {}) };
+    if (!(m in roles) && Object.keys(roles).length >= 8) delete roles[Object.keys(roles)[0]];
+    roles[m] = l;
+    this.data.groups[gid] = { ...cur, roles, updatedAt: new Date().toISOString() };
+    this.save();
+    return `已更新群 ${gid} 角色印象：${m}(${l})`;
+  }
+
+  /** Studio 面板：删除某群内的一条角色标签。 */
+  removeGroupRole(groupId: string, member: string): string {
+    const gid = normalizeAccountId(groupId);
+    const m = String(member ?? '').trim();
+    if (!gid || !m || !this.data.groups?.[gid]?.roles?.[m]) return '未找到对应群角色标签。';
+    delete this.data.groups[gid].roles![m];
+    this.data.groups[gid].updatedAt = new Date().toISOString();
+    this.save();
+    return `已移除群 ${gid} 角色印象：${m}`;
+  }
+
+  /** 群聊社交冷暖轻提示：不暴露分数，只给极轻态度暗线（不待见的人不勉强热络，熟人放开接梗）。 */
+  socialWarmthHint(account: string): string {
+    const acc = normalizeAccountId(account);
+    if (!acc || acc === normalizeAccountId(this.opts.cfg.favoredId)) return '';
+    const p = this.data.people[acc];
+    if (!p) return '';
+    if (p.score <= 5) return '刚才说话的人你平时不太待见，别勉强热络，回一两个字或直接略过都行。';
+    if (p.score >= 55) return '刚才说话的是很熟的朋友，接梗或吐槽可以放开自然些。';
+    return '';
   }
 }
 

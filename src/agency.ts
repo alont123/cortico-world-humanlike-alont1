@@ -376,14 +376,41 @@ export class AgencyEngine {
     }
   }
 
-  snapshot(): { ideas: AgencyIdea[]; pocket: SharePocketItem[]; recentTopicsCount: number; hotTopics: Array<{ topic: string; weight: number }> } {
+  snapshot(): {
+    ideas: AgencyIdea[]
+    pocket: SharePocketItem[]
+    recentTopicsCount: number
+    hotTopics: Array<{ topic: string; weight: number }>
+    preferences: string[]
+    footprints: Array<{ kind: string; summary: string; at: number }>
+  } {
     this.prune()
+    const now = this.now()
     return {
       ideas: [...this.data.ideas],
       pocket: [...this.data.pocket],
       recentTopicsCount: this.data.recentTopics.length,
       hotTopics: this.distillHotTopics(5),
+      preferences: [...(this.data.preferences ?? [])],
+      footprints: (this.data.footprints ?? []).filter((f) => now - f.at <= 12 * 3_600_000),
     }
+  }
+
+  /** 删除一条被误蒸馏或过时的长期偏好。 */
+  removePreference(topic: string): boolean {
+    const clean = topic.trim()
+    if (!clean || !this.data.preferences?.length) return false
+    const before = this.data.preferences.length
+    this.data.preferences = this.data.preferences.filter((p) => p !== clean)
+    if (this.data.preferences.length === before) return false
+    this.save()
+    return true
+  }
+
+  /** 清空 12 小时跨渠道行为足迹。 */
+  clearFootprints(): void {
+    this.data.footprints = []
+    this.save()
   }
 
   /** 记录一条可跨夜保留的轻量情绪/话题余温（同一天内新记录覆盖旧记录）。 */
@@ -418,10 +445,14 @@ export class AgencyEngine {
     this.save()
   }
 
-  /** 每周（7 天）蒸馏近期正反馈最高的话题，沉淀为长期个人偏好画像。 */
+  /** 每周（7 天）蒸馏近期正反馈最高的话题，沉淀为长期个人偏好画像（自动过滤临时报错/排障词）。 */
   tidyAndDistillPreferences(now = this.now(), force = false): string[] {
     if (!force && !this.isTidyDue(now)) return this.data.preferences ?? []
-    const hot = this.distillHotTopics(5).map((h) => h.topic)
+    const TRANSIENT_TECH_RE = /^(?:报错|bug|error|日志|排查|修复|部署|重启|编译|测试|依赖|端口|配置|权限|超时|失败|异常|堆栈|debug|fix|build|test|deploy|config|npm|pnpm|git|ci|pr)$/i
+    const hot = this.distillHotTopics(8)
+      .map((h) => h.topic)
+      .filter((t) => !TRANSIENT_TECH_RE.test(t.trim()))
+      .slice(0, 5)
     if (hot.length) {
       const merged = [...new Set([...hot, ...(this.data.preferences ?? [])])].slice(0, 5)
       this.data.preferences = merged

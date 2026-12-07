@@ -26,7 +26,6 @@ import type {
 /** 控制台一个 World 最多画几盏灯；与框架里的上限一致。 */
 const LAMP_MAX = 7
 /** 前缀字节数换 token 的粗略系数；doctor 统计与预览 breakdown 共用同一口径。 */
-const APPROX_BYTES_PER_TOKEN = 2.2
 import {
   HUMANLIKE_CONFIG_GROUPS,
   HUMANLIKE_DEFAULTS,
@@ -51,6 +50,8 @@ import { FeelingModule, rewriteFeelingNudge } from './modules/feeling/world.ts'
 import { DECLINE_MULTIPLIER_CAP, RhythmScheduler } from './rhythm.ts'
 import { CrossWorldAggregator } from './cross-world.ts'
 import { AgencyEngine } from './agency.ts'
+import { buildCompactModuleToolDecls, compactModuleTools } from './compact-tools.ts'
+import { buildDoctorSnapshot } from './doctor.ts'
 import { HumanlikeBus } from './bus.ts'
 
 const ENV_PROMPT_FILE = fileURLToPath(new URL('./ENV_PROMPT.md', import.meta.url))
@@ -141,104 +142,7 @@ interface Module {
   label: string
 }
 
-interface CompactModuleSpec {
-  name: string
-  description: string
-  actions: Record<string, { tool: string; preset?: Record<string, unknown> }>
-}
-
-const COMPACT_MODULE_SPECS: Partial<Record<HumanlikeModuleName, CompactModuleSpec>> = {
-  affinity: {
-    name: 'humanlike_affinity',
-    description: '关系与群氛围管理工具（action=get/adjust/list/group_vibe_get/group_vibe_set/group_vibe_list）。',
-    actions: {
-      get: { tool: 'humanlike_affinity_get' },
-      adjust: { tool: 'humanlike_affinity_adjust' },
-      list: { tool: 'humanlike_affinity_list' },
-      group_vibe_get: { tool: 'humanlike_group_vibe', preset: { action: 'get' } },
-      group_vibe_set: { tool: 'humanlike_group_vibe', preset: { action: 'set' } },
-      group_vibe_list: { tool: 'humanlike_group_vibe', preset: { action: 'list' } },
-    },
-  },
-  life: {
-    name: 'humanlike_life',
-    description: '生活作息与状态管理工具（action=now/set/event/tick/reach）。',
-    actions: {
-      now: { tool: 'humanlike_life_now' },
-      set: { tool: 'humanlike_life_set' },
-      event: { tool: 'humanlike_life_event' },
-      tick: { tool: 'humanlike_life_tick' },
-      reach: { tool: 'humanlike_life_reach' },
-    },
-  },
-  together: {
-    name: 'humanlike_together',
-    description: '共同经历与待续话题管理工具（action=recall/note/thread/resolve）。',
-    actions: {
-      recall: { tool: 'humanlike_together_recall' },
-      note: { tool: 'humanlike_together_note' },
-      thread: { tool: 'humanlike_together_thread' },
-      resolve: { tool: 'humanlike_together_resolve' },
-    },
-  },
-  mind: {
-    name: 'humanlike_mind',
-    description: '惦记事项与提醒管理工具（action=want/list/done/drop）。',
-    actions: {
-      want: { tool: 'humanlike_mind_want' },
-      list: { tool: 'humanlike_mind_list' },
-      done: { tool: 'humanlike_mind_done' },
-      drop: { tool: 'humanlike_mind_drop' },
-    },
-  },
-  learn: {
-    name: 'humanlike_learn',
-    description: '联网学梗与口语笔记管理工具（action=search/note/recall/forget）。',
-    actions: {
-      search: { tool: 'humanlike_learn_search' },
-      note: { tool: 'humanlike_learn_note' },
-      recall: { tool: 'humanlike_learn_recall' },
-      forget: { tool: 'humanlike_learn_forget' },
-    },
-  },
-  feeling: {
-    name: 'humanlike_feeling',
-    description: '她自己的情绪：action="now" 看此刻哪几条还没退，action="feel" 拨一下（changes 对象，可带 why）。',
-    actions: {
-      now: { tool: 'humanlike_feeling_now' },
-      feel: { tool: 'humanlike_feeling_feel' },
-    },
-  },
-}
-
-/** 根据模块原始工具声明构造合并后的多合一工具声明（供运行时与 describe.json 共享）。 */
-export function buildCompactModuleToolDecls(rawTools: Array<Omit<ToolDef, 'handler'>>): Array<Omit<ToolDef, 'handler'>> {
-  const byName = new Map(rawTools.map((t) => [t.name, t]))
-  const out: Array<Omit<ToolDef, 'handler'>> = []
-  for (const spec of Object.values(COMPACT_MODULE_SPECS)) {
-    if (!spec) continue
-    const props: Record<string, unknown> = {
-      action: { type: 'string', enum: Object.keys(spec.actions), description: '要执行的操作类型。' },
-    }
-    let hasWrite = false
-    for (const entry of Object.values(spec.actions)) {
-      const t = byName.get(entry.tool)
-      if (!t) continue
-      if (t.tags?.includes('write')) hasWrite = true
-      const rawProps = (t.parameters as { properties?: Record<string, unknown> })?.properties ?? {}
-      for (const [k, v] of Object.entries(rawProps)) {
-        if (k !== 'action' && !(k in props)) props[k] = v
-      }
-    }
-    out.push({
-      name: spec.name,
-      description: spec.description,
-      tags: [hasWrite ? 'write' : 'read'],
-      parameters: { type: 'object', additionalProperties: false, properties: props, required: ['action'] } as ToolDef['parameters'],
-    })
-  }
-  return out
-}
+export { buildCompactModuleToolDecls }
 
 export interface HumanlikeWorldOptions {
   cfg: HumanlikeConfigSection
@@ -262,6 +166,7 @@ export class HumanlikeWorld implements World {
   private readonly hygiene: OutputHygiene
   private host: WorldHost | null = null
   private migration: MigrationResult | null = null
+  private lastGroupSpeaker = ''
 
   constructor(options: HumanlikeWorldOptions) {
     const raw = options.cfg
@@ -577,24 +482,8 @@ export class HumanlikeWorld implements World {
     }
   }
 
-  /** compactTools=true 时把同一模块的多工具合并为一个多合一 action 工具，显著减少工具幻觉与 Schema 占用。 */
   private compactModuleTools(modId: HumanlikeModuleName, rawTools: ToolDef[]): ToolDef[] {
-    const spec = COMPACT_MODULE_SPECS[modId]
-    if (!spec) return rawTools
-    const byName = new Map(rawTools.map((t) => [t.name, t]))
-    const [decl] = buildCompactModuleToolDecls(rawTools).filter((d) => d.name === spec.name)
-    if (!decl) return rawTools
-    return [{
-      ...decl,
-      handler: async (args, context) => {
-        const action = String(args.action ?? '')
-        const entry = spec.actions[action]
-        const target = entry ? byName.get(entry.tool) : undefined
-        if (!target) return `不支持的操作 action="${action}"，可用：${Object.keys(spec.actions).join('/')}`
-        const forwarded = entry?.preset ? { ...args, ...entry.preset } : args
-        return target.handler(forwarded, context)
-      },
-    }]
+    return compactModuleTools(modId, rawTools)
   }
 
   private agencyTool(): ToolDef {
@@ -654,73 +543,19 @@ export class HumanlikeWorld implements World {
   }
 
   private async doctorSnapshot(): Promise<Record<string, unknown>> {
-    const moduleIds: HumanlikeModuleName[] = ['affinity', 'life', 'together', 'mind', 'pulse', 'learn', 'clock', 'real', 'voice', 'feeling']
-    const enabled = Object.fromEntries(moduleIds.map((id) => [id, this.modules.some((mod) => mod.id === id)]))
-    const fileSpecs: Array<{ owner: string; file: string }> = [
-      { owner: 'affinity', file: join(this.moduleDataDir, 'affinity.json') },
-      { owner: 'life', file: join(this.moduleDataDir, 'life.json') },
-      { owner: 'together', file: join(this.moduleDataDir, 'together.json') },
-      { owner: 'mind', file: join(this.moduleDataDir, 'mind.json') },
-      { owner: 'pulse', file: join(this.moduleDataDir, 'pulse.json') },
-      { owner: 'feeling', file: join(this.moduleDataDir, 'feeling.json') },
-      { owner: 'learn', file: join(this.moduleDataDir, 'learn.json') },
-      { owner: 'voice', file: join(this.moduleDataDir, 'voice.json') },
-      { owner: 'custom', file: join(this.moduleDataDir, 'custom.json') },
-      { owner: 'rhythm', file: join(this.moduleDataDir, 'rhythm.json') },
-      { owner: 'agency', file: join(this.moduleDataDir, 'agency.json') },
-      { owner: 'real', file: join(this.dataDir, 'usage.jsonl') },
-    ]
-    let entries: string[] = []
-    try { entries = readdirSync(this.moduleDataDir) } catch { /* first run may not have created the directory */ }
-    const corruptBackups = entries.filter((entry) => entry.includes('.corrupt-'))
-    const fileHealth = fileSpecs.map(({ owner, file }) => {
-      if (!existsSync(file)) return { owner, file: file.split(/[\\/]/).pop(), status: 'missing' }
-      try {
-        const raw = readFileSync(file, 'utf8')
-        if (file.endsWith('.jsonl')) {
-          for (const line of raw.split(/\r?\n/).filter(Boolean)) JSON.parse(line)
-        } else JSON.parse(raw)
-        return { owner, file: file.split(/[\\/]/).pop(), status: 'healthy' }
-      } catch {
-        return { owner, file: file.split(/[\\/]/).pop(), status: 'invalid' }
-      }
+    return buildDoctorSnapshot({
+      dataDir: this.dataDir,
+      moduleDataDir: this.moduleDataDir,
+      envPromptFile: ENV_PROMPT_FILE,
+      host: this.host,
+      modules: this.modules,
+      custom: this.custom,
+      rhythm: this.rhythm,
+      agency: this.agency,
+      crossWorld: this.crossWorld,
+      envPromptVars: () => this.envPromptVars(),
+      renderModuleSection: (id, vars) => this.renderModuleSection(id, vars),
     })
-    const prefixVars = await this.envPromptVars()
-    const segments: Array<{ name: string; bytes: number; approxTokens: number }> = []
-    const addSegment = (name: string, text: string) => {
-      const bytes = Buffer.byteLength(text, 'utf8')
-      if (bytes) segments.push({ name, bytes, approxTokens: Math.round(bytes / APPROX_BYTES_PER_TOKEN) })
-    }
-    addSegment('rpBoost', prefixVars['humanlike.rpBoost'] ?? '')
-    for (const mod of this.modules) {
-      const values = await mod.world.envPromptVars()
-      addSegment(mod.id, this.renderModuleSection(mod.id, values ?? {}))
-    }
-    addSegment('customModules', this.custom.renderEnabledModules().join('\n\n'))
-    // 总量按最终模板渲染计算：segments 只做模块细分，不再与聚合段 humanlike.sections 重复累加。
-    let doctorTpl = readFileSync(ENV_PROMPT_FILE, 'utf8')
-    for (const [k, v] of Object.entries(prefixVars)) doctorTpl = doctorTpl.replaceAll(`{{${k}}}`, v)
-    const totalBytes = Buffer.byteLength(doctorTpl.trim(), 'utf8')
-    const trace = await this.crossWorld.today(this.host)
-    return {
-      modules: enabled,
-      dataFiles: fileHealth,
-      corruptBackups,
-      rhythm: this.rhythm.status(),
-      agency: this.agency.snapshot(),
-      crossWorld: {
-        available: trace.available,
-        day: trace.day,
-        eventCount: trace.timeline.length,
-        qqGroupMessages: trace.qq.groupMessages,
-        qqPrivateMessages: trace.qq.privateMessages,
-      },
-      prefix: {
-        segments,
-        bytes: totalBytes,
-        approxTokens: Math.round(totalBytes / APPROX_BYTES_PER_TOKEN),
-      },
-    }
   }
 
   /** 按已启用模块动态拼装前缀段，未启用的模块零 token 占用。 */
@@ -762,7 +597,9 @@ export class HumanlikeWorld implements World {
       const m = this.agency.currentChannel().match(/(?:^|[.:])(?:group|channel)[.:]([^.:]+)/)
       const aff = this.modules.find((x) => x.id === 'affinity')?.world as AffinityWorld | undefined
       const line = m?.[1] && aff ? aff.groupRolesHint(m[1]) : ''
-      if (line) groupRolesHint = `## 群内角色印象\n${line}`
+      const warmth = this.lastGroupSpeaker && aff ? aff.socialWarmthHint(this.lastGroupSpeaker) : ''
+      const roleLines = [line, warmth].filter(Boolean)
+      if (roleLines.length) groupRolesHint = `## 群内角色印象\n${roleLines.join('\n')}`
     }
     const workModeHint = sceneMode === 'work'
       ? '## 当前语境（技术/讨论）\n先把问题、结论与修改建议直白说透，不必强行带入情绪底色或卖萌尾音。'
@@ -1037,7 +874,10 @@ export class HumanlikeWorld implements World {
 
   async onEvent(event: EventEnvelope): Promise<void> {
     if (isInboundChatMessage(event)) {
-      this.agency.touchChannel(String(event.senderKey || 'default'), String(event.text || ''))
+      const sk = String(event.senderKey || 'default')
+      this.agency.touchChannel(sk, String(event.text || ''))
+      const senderId = String((event.meta as { senderId?: unknown; userId?: unknown } | undefined)?.senderId ?? (event.meta as { userId?: unknown } | undefined)?.userId ?? '').trim()
+      this.lastGroupSpeaker = senderId
     }
     const feeling = this.modules.find((m) => m.id === 'feeling')?.world as FeelingModule | undefined
     if (feeling) await feeling.refreshBridge().catch(() => undefined)
@@ -1195,6 +1035,8 @@ export class HumanlikeWorld implements World {
       agency: this.agency,
       bus: this.bus,
       aiClicheHits: () => this.hygiene.aiClicheHits,
+      recentClicheHits: () => this.hygiene.recentHits(),
+      clearRecentClicheHits: () => this.hygiene.clearRecentHits(),
       envPromptVars: () => this.envPromptVars(),
       renderModuleSection: (id, vars) => this.renderModuleSection(id, vars),
     }, method, args)

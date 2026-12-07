@@ -12,6 +12,7 @@ import type { AgencyEngine } from './agency.ts'
 import type { HumanlikeBus } from './bus.ts'
 import { resolveRpBoost, type HumanlikeConfigSection, type HumanlikeModuleName } from './config.ts'
 import type { CustomModuleScope, CustomStore, RpBoostMode } from './custom-store.ts'
+import type { ClicheHitRecord } from './hygiene.ts'
 import { auditPromptHealth, PROMPT_TARGET_CHARS } from './prompt-health.ts'
 import type { RhythmScheduler } from './rhythm.ts'
 import type { AffinityWorld } from './modules/affinity/world.ts'
@@ -35,6 +36,8 @@ export interface StudioContext {
   agency: AgencyEngine
   bus: HumanlikeBus
   aiClicheHits: () => number
+  recentClicheHits: () => ClicheHitRecord[]
+  clearRecentClicheHits: () => void
   envPromptVars: () => Promise<Record<string, string>>
   renderModuleSection: (id: HumanlikeModuleName, vars: Record<string, string>) => string
 }
@@ -68,6 +71,8 @@ export async function dispatchStudioRpc(ctx: StudioContext, method: string, args
       feeling: feelingMod ? await feelingMod.studioSnapshot() : null,
       voice: voiceMod?.studioSnapshot() ?? null,
       aiClicheHits: ctx.aiClicheHits(),
+      recentClicheHits: ctx.recentClicheHits(),
+      agency: ctx.agency.snapshot(),
       sceneMode: ctx.agency.activeSceneMode(),
       rhythm: { ...ctx.rhythm.status(), auditTail: ctx.rhythm.auditTail(12) },
       custom: ctx.custom.get(),
@@ -283,6 +288,26 @@ export async function dispatchStudioRpc(ctx: StudioContext, method: string, args
       return { message: voiceMod.dropCandidate(id) ? '已丢弃该候选句。' : '未找到对应候选句。' }
     }
     throw new Error('voiceAction 只支持 toggleLearn、syncNow、acceptCandidate、dropCandidate')
+  }
+  if (method === 'removePreference') {
+    const ok = ctx.agency.removePreference(String(payload.topic ?? ''))
+    return { message: ok ? '已删除该长期偏好。' : '未找到对应偏好条目。' }
+  }
+  if (method === 'clearFootprints') {
+    ctx.agency.clearFootprints()
+    return { message: '已清空 12 小时跨渠道足迹。' }
+  }
+  if (method === 'clearRecentClicheHits') {
+    ctx.clearRecentClicheHits()
+    return { message: '已清空 AI 腔命中明细。' }
+  }
+  if (method === 'upsertGroupRole') {
+    if (!affinityMod) throw new Error('交情模块（affinity）未启用')
+    return { message: affinityMod.upsertGroupRole(String(payload.groupId ?? ''), String(payload.member ?? ''), String(payload.label ?? '')) }
+  }
+  if (method === 'removeGroupRole') {
+    if (!affinityMod) throw new Error('交情模块（affinity）未启用')
+    return { message: affinityMod.removeGroupRole(String(payload.groupId ?? ''), String(payload.member ?? '')) }
   }
   if (method === 'listCorrupt') return listCorruptBackups(ctx.moduleDataDir)
   if (method === 'recoverCorrupt') return recoverCorruptBackup(backupCtx(), payload)

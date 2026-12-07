@@ -1,5 +1,13 @@
 <!-- Owner: src/world.ts and src/definition.ts -->
 
+## 0.9.2
+
+- **养成台可视化补全（`src/console/insights-card.ts` + `src/studio.ts`）**：新增「长期偏好与在场足迹」卡（支持一键删除误蒸馏偏好、清空 12h 足迹）、「AI 腔哨兵复盘」卡（按分类展示最近 10 次命中记录与摘要，支持清空）及人际关系页「群内角色关系网」编辑卡（增删成员角色标签）。
+- **长期偏好蒸馏防误收（`src/agency.ts`）**：每周蒸馏自动过滤 `报错/bug/日志/排查/部署/重启/测试` 等临时技术排障词，避免把临时折腾误沉淀为长期兴趣。
+- **长文弱信号叠加轻自检（`src/hygiene.ts`）**：引入 `classifyAiCliche()` 分类统计与 `hasStackedLongProseSignals()` 长文弱信号分级（单次放行、≥2 种叠加才轻提醒），把 `humanizer` 弱信号原则接进运行时哨兵。
+- **群聊社交冷暖自然演化（`src/modules/affinity/world.ts` + `src/world.ts`）**：进群时结合最新发言人好感档位按需注入极轻态度暗线（不暴露分数，不待见的人不勉强热络，熟人放开接梗）。
+- **高内聚低耦合继续拆瘦**：从 `src/world.ts` 抽离 `src/compact-tools.ts`（多合一工具包装）与 `src/doctor.ts`（只读健康自检），从 `src/console/client.ts` 抽离 `src/console/ui-helpers.ts` 与 `src/console/insights-card.ts`；全面刷新 `README.md` 至 0.9.x 最新能力。
+
 ## 0.9.1
 
 - **自定义模块 `scope` 真裁剪（`CustomStore.renderEnabledModules`）**：进入私聊时物理省略 `scope: "group"` 模块，进入群聊时物理省略 `scope: "private"` 模块（0 token 占用），彻底杜绝私聊与群聊人设串戏与无效上下文膨胀。
