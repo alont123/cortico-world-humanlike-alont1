@@ -74,7 +74,9 @@ export class CustomStore {
     if (!content) throw new Error('模块内容不能为空')
     const now = new Date().toISOString()
     const scope = normalizeScope(input.scope)
-    const id = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : `cm_${Date.now().toString(36).slice(-6)}`
+    const id = typeof input.id === 'string' && input.id.trim()
+      ? input.id.trim()
+      : `cm_${Date.now().toString(36).slice(-6)}_${Math.random().toString(36).slice(2, 5)}`
     const idx = this.data.modules.findIndex((m) => m.id === id)
     if (idx >= 0) {
       const prev = this.data.modules[idx]
@@ -141,12 +143,19 @@ export class CustomStore {
     return parts.join('\n\n')
   }
 
-  /** 将所有已启用的自定义模块渲染为前缀段落（停用的模块 0 token 占用）。 */
-  renderEnabledModules(): string[] {
+  /**
+   * 将所有已启用的自定义模块渲染为前缀段落（停用的模块 0 token 占用）。
+   * 传入 scopeFilter 时按真实场景物理裁剪：私聊不塞仅群聊模块，群聊不塞仅私聊模块。
+   */
+  renderEnabledModules(scopeFilter?: 'private' | 'group'): string[] {
     const out: string[] = []
     for (const m of this.data.modules) {
       if (!m.enabled || !m.content) continue
-      const scopeTag = m.scope === 'private' ? '（仅私聊生效）' : m.scope === 'group' ? '（仅群聊生效）' : ''
+      if (scopeFilter === 'private' && m.scope === 'group') continue
+      if (scopeFilter === 'group' && m.scope === 'private') continue
+      const scopeTag = scopeFilter
+        ? ''
+        : m.scope === 'private' ? '（仅私聊生效）' : m.scope === 'group' ? '（仅群聊生效）' : ''
       out.push(`## ${m.title}${scopeTag}\n${m.content}`)
     }
     return out

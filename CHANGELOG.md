@@ -1,5 +1,14 @@
 <!-- Owner: src/world.ts and src/definition.ts -->
 
+## 0.9.1
+
+- **自定义模块 `scope` 真裁剪（`CustomStore.renderEnabledModules`）**：进入私聊时物理省略 `scope: "group"` 模块，进入群聊时物理省略 `scope: "private"` 模块（0 token 占用），彻底杜绝私聊与群聊人设串戏与无效上下文膨胀。
+- **内置按需去 AI 味技能（`skills/humanizer/SKILL.md`）**：随包发布（`package.json` `files` 加入 `"skills"`），沉淀去 AI 味写作规则、发送前自检清单（Lint）、弱信号分级与 L0~L4 分层原则，按需加载不占常驻前缀预算。
+- **消除内置 `RP_BOOST_TEXT` 与分气泡人设冲突 & 去“记账味”引导**：不再强制“单条单行”，改为顺应人设节奏（单条或短气泡均可）；在 `ENV_PROMPT.md` 补入一句防频繁记账引导。
+- **修复 `humanlike_doctor` 前缀总量重复统计**：改为按最终 `ENV_PROMPT.md` 渲染结果计算总字节/token，`segments` 仅做各段明细，不再与聚合段 `humanlike.sections` 重复累加。
+- **独立前缀健康体检模块与 CLI 脚本（`src/prompt-health.ts` & `scripts/check-prefix-health.ts`）**：抽离纯函数模块，将过长告警阈值与建议文案统一为 `600` 字（`PROMPT_TARGET_CHARS = 600`）；同时修复 Studio 预览页优先读取 `custom.json` 中已保存的 `customPrompt`。
+- **文档与注释校准**：修正 `src/modules/mind/config.ts` 中“默认关闭 → 默认开启”的注释笔误。
+
 ## 0.9.0
 
 - **长期兴趣偏好蒸馏（`AgencyEngine.tidyAndDistillPreferences`）**：按 7 天周期自动把近期正反馈最高的互动话题沉淀为长期个人偏好画像，持久化至 `agency.json`，反哺自由时间探索建议与日常前缀暗线。

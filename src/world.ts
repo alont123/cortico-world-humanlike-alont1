@@ -110,7 +110,7 @@ export const HUMANLIKE_FEEDBACK_TOOL_DECL: Omit<ToolDef, 'handler'> = {
 const RP_BOOST_TEXT = [
   '## 聊天语感参考（专为轻快模型去 AI 味；具体人设、称呼和记忆完全听 CONSTITUTION 的）',
   '',
-  '- **像真人发微信/QQ 一样直接开口**：发一条单行口语，想到啥说啥，说完就停，不垫话、不写总结升华，也不每句末尾反问。',
+  '- **像真人发微信/QQ 一样直接开口**：用自然口语直接开口（单条或顺手分短气泡，节奏听你的人设），想到啥说啥，说完就停，不垫话、不写总结升华，也不每句末尾反问。',
   '  - ❌ `我完全理解你的感受，这不仅让人难受，希望能帮到你。` → ✅ `这也太倒霉了，没淋着吧`',
   '  - ❌ `好的，这条我记下了，后续有需要随时告诉我。` → ✅ `行，那回头再说`',
   '- **长话只挑一处接**：对面发一长段或有多个问题时，只捡最戳你的一处接话，不逐条答卷。',
@@ -697,7 +697,10 @@ export class HumanlikeWorld implements World {
       addSegment(mod.id, this.renderModuleSection(mod.id, values ?? {}))
     }
     addSegment('customModules', this.custom.renderEnabledModules().join('\n\n'))
-    addSegment('humanlike.sections', prefixVars['humanlike.sections'] ?? '')
+    // 总量按最终模板渲染计算：segments 只做模块细分，不再与聚合段 humanlike.sections 重复累加。
+    let doctorTpl = readFileSync(ENV_PROMPT_FILE, 'utf8')
+    for (const [k, v] of Object.entries(prefixVars)) doctorTpl = doctorTpl.replaceAll(`{{${k}}}`, v)
+    const totalBytes = Buffer.byteLength(doctorTpl.trim(), 'utf8')
     const trace = await this.crossWorld.today(this.host)
     return {
       modules: enabled,
@@ -714,8 +717,8 @@ export class HumanlikeWorld implements World {
       },
       prefix: {
         segments,
-        bytes: segments.reduce((total, item) => total + item.bytes, 0),
-        approxTokens: segments.reduce((total, item) => total + item.approxTokens, 0),
+        bytes: totalBytes,
+        approxTokens: Math.round(totalBytes / APPROX_BYTES_PER_TOKEN),
       },
     }
   }
@@ -749,7 +752,9 @@ export class HumanlikeWorld implements World {
       resolveRpBoost(this.cfg),
       this.cfg.customPrompt,
     )
-    const customSections = this.custom.renderEnabledModules()
+    const activeCh = this.agency.currentChannel()
+    const customScope = !activeCh ? undefined : sceneMode === 'group' ? 'group' : 'private'
+    const customSections = this.custom.renderEnabledModules(customScope)
     const agencySection = sceneMode === 'group' ? '' : this.agency.toPromptSection()
     const fatigueHint = this.styleFatigueHint()
     let groupRolesHint = ''

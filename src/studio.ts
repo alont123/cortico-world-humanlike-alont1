@@ -12,6 +12,7 @@ import type { AgencyEngine } from './agency.ts'
 import type { HumanlikeBus } from './bus.ts'
 import { resolveRpBoost, type HumanlikeConfigSection, type HumanlikeModuleName } from './config.ts'
 import type { CustomModuleScope, CustomStore, RpBoostMode } from './custom-store.ts'
+import { auditPromptHealth, PROMPT_TARGET_CHARS } from './prompt-health.ts'
 import type { RhythmScheduler } from './rhythm.ts'
 import type { AffinityWorld } from './modules/affinity/world.ts'
 import type { FeelingModule } from './modules/feeling/world.ts'
@@ -38,29 +39,7 @@ export interface StudioContext {
   renderModuleSection: (id: HumanlikeModuleName, vars: Record<string, string>) => string
 }
 
-/** 预览页体检：检查过长自定义提示词、强硬禁令堆叠、模板双重束缚与高频噪声模块组合。 */
-export function auditPromptHealth(opts: {
-  customPrompt: string
-  customSections: string
-  enabledIds: readonly HumanlikeModuleName[]
-}): string[] {
-  const warnings: string[] = []
-  const combined = `${opts.customPrompt}\n${opts.customSections}`.trim()
-  if (combined.length > 800) {
-    warnings.push(`自定义提示词与模块共 ${combined.length} 字（偏长，建议控制在 600 字内），过长容易让模型说话发干或像念说明书。`)
-  }
-  const banHits = (combined.match(/(?:绝不|不许|禁止|严禁|必须按照|不得)/g) ?? []).length
-  if (banHits >= 4) {
-    warnings.push(`自定义提示词里包含 ${banHits} 处强硬禁令/指令词，容易引发模型过拟合；禁用词建议交给 OutputTap 后置哨兵，前缀只写正向人设。`)
-  }
-  if (/\[[^\]]{2,15}-[^\]]{2,15}\]/.test(combined)) {
-    warnings.push('检测到方括号分段模板（如 [xxx-xxx]），容易和日常人设产生双重束缚，建议仅在明确要求汇报时再启用。')
-  }
-  if (opts.enabledIds.includes('real') && opts.enabledIds.includes('clock')) {
-    warnings.push('同时开启了 real 与 clock：消息头已带时间戳，日常聊天若觉上下文偏重可按需关闭。')
-  }
-  return warnings
-}
+export { auditPromptHealth, PROMPT_TARGET_CHARS }
 
 /** 处理人味养成台（studio）面板全部 RPC 请求，与 World 生命周期解耦。 */
 export async function dispatchStudioRpc(ctx: StudioContext, method: string, args: unknown[]): Promise<unknown> {
@@ -113,7 +92,7 @@ export async function dispatchStudioRpc(ctx: StudioContext, method: string, args
     const cBytes = Buffer.byteLength(customSecs, 'utf8')
     if (cBytes > 0) breakdown.push({ label: '自定义模块', bytes: cBytes, approxTokens: Math.round(cBytes / APPROX_BYTES_PER_TOKEN) })
     const warnings = auditPromptHealth({
-      customPrompt: ctx.cfg.customPrompt ?? '',
+      customPrompt: ctx.custom.get().customPrompt || String(ctx.cfg.customPrompt ?? ''),
       customSections: customSecs,
       enabledIds: ctx.modules.map((m) => m.id),
     })
