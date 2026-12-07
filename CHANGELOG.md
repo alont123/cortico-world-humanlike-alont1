@@ -1,5 +1,20 @@
 <!-- Owner: src/world.ts and src/definition.ts -->
 
+## 0.9.3
+
+- **情绪引擎深化（`src/modules/feeling/inner/` + `src/world.ts`）**：
+  - 新增写入惯性（`inertiaMix = 0.6`）、有原因的情绪保持（`causeHoldMinutes = 90`）、心情词防抖保持（`labelHoldMinutes = 40`）与 `note` 情绪摘要（`appraisal` / `salience`），并在 `feeling` 前缀补入「信任轴是此刻情绪、关系分在 affinity」消歧句。
+- **安全与可靠性护栏（`src/safety/`）**：
+  - `path-guard.ts` + `backup.ts`：防路径穿越，将备份与恢复严格锁定在 `moduleDataDir` 内；
+  - `json-safe.ts` + `store-util.ts`：写盘前严格无损投影，拦截 `NaN/Infinity/BigInt/循环引用`（并将 `-0` 安全归一化为 `0`，避免浮点误杀）；
+  - `retry-policy.ts` + `mind/world.ts`：提醒推送遇到鉴权/配额/上下文超限等永久性错误直接落 `undelivered`，不再空烧 3 次重试；
+  - `consent-ledger.ts` + `studio.ts` + `doctor.ts`：破坏性操作记入原子滚动 JSONL 授权账本（不记聊天原文），并在 `humanlike_doctor` 暴露最近 10 条。
+- **AI 腔离线评测工具（`src/eval/report.ts` & `scripts/eval-report.ts`）**：按 `classifyAiCliche()` 分类统计回复集，区分实测与合成样本。
+- **整包提示词优化与 Bug 修复**：
+  - 修复 `life/world.ts` `tone()` 在心情偏困/懒/丧而精力偏高时拼出「困了…；精力充足…」自相矛盾语气的 bug；
+  - 修复 `world.ts` 两处 `this.cfg.compactTools === true` 口径不一致导致的工具名幻觉，并在 `compactTools` 模式下自动将 `together` 段的 `humanlike_together_recall` 对齐为 `humanlike_together(action="recall")`；
+  - 清除前缀里残余的 `绝不`/`严禁` 强硬禁令词、重复免责声明及空的「内心小纸条」占位废话。
+
 ## 0.9.2
 
 - **养成台可视化补全（`src/console/insights-card.ts` + `src/studio.ts`）**：新增「长期偏好与在场足迹」卡（支持一键删除误蒸馏偏好、清空 12h 足迹）、「AI 腔哨兵复盘」卡（按分类展示最近 10 次命中记录与摘要，支持清空）及人际关系页「群内角色关系网」编辑卡（增删成员角色标签）。

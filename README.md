@@ -173,7 +173,7 @@ npm i cortico-world-humanlike-alont1
 ```json
 {
   "dependencies": {
-    "cortico-world-humanlike-alont1": "^0.9.2"
+    "cortico-world-humanlike-alont1": "^0.9.3"
   }
 }
 ```
