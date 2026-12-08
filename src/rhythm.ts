@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { normalizeChannelKey } from './room.ts'
 import { createDebouncedJsonWriter, readJsonSafe, type DebouncedJsonWriter } from './store-util.ts'
 
 export interface RhythmConfig {
@@ -45,6 +46,13 @@ export interface RhythmStatus {
   backoff: number
 }
 
+interface ChannelRhythmBucket {
+  hushed?: boolean
+  silences?: number
+  pendingAt?: number
+  declines?: number
+}
+
 interface RhythmData {
   version: 1
   day: string
@@ -56,6 +64,8 @@ interface RhythmData {
   pendingAt?: number
   lastUserTurnAt?: number
   declines?: number
+  /** 按归一化渠道键分账的 hush / silences / pendingAt / declines（每日额度仍全局）。 */
+  channels?: Record<string, ChannelRhythmBucket>
 }
 
 const RESUME_GAP_MS = 30 * 60_000
@@ -142,8 +152,21 @@ export class RhythmScheduler {
       pendingAt: Number.isFinite(raw.pendingAt) ? Math.max(0, Number(raw.pendingAt)) : undefined,
       lastUserTurnAt: Number.isFinite(raw.lastUserTurnAt) ? Math.max(0, Number(raw.lastUserTurnAt)) : undefined,
       declines: Number.isFinite(raw.declines) ? Math.max(0, Math.floor(Number(raw.declines))) : 0,
+      channels: sanitizeChannels(raw.channels),
     }
     this.lastObservedAt = this.data.lastObservedAt
+  }
+
+  private bucketOf(channel?: string): ChannelRhythmBucket | null {
+    if (!channel) return null
+    const key = canonicalRhythmChannel(channel)
+    this.data.channels ??= {}
+    let b = this.data.channels[key]
+    if (!b) {
+      b = {}
+      this.data.channels[key] = b
+    }
+    return b
   }
 
   /** 备份导入前调用：把当日计数落盘，避免 250ms 缓冲覆盖新文件。 */
@@ -167,40 +190,54 @@ export class RhythmScheduler {
     return state?.positiveMood === true || state?.anniversaryToday === true
   }
 
-  /** 「先别吵」：置真后所有主动推送立即停；面板一键恢复。 */
-  setHushed(on: boolean): void {
-    this.data.hushed = on
+  /** 「先别吵」：传 channel 仅静默该渠道；不传则全局停推。 */
+  setHushed(on: boolean, channel?: string): void {
+    const b = this.bucketOf(channel)
+    if (b) b.hushed = on
+    else this.data.hushed = on
     this.writer.schedule(this.data)
     this.audit(on ? 'hush-on' : 'hush-off', false)
   }
 
   /**
-   * 任何用户回合结束都算互动：清沉默与挂起的推送。
-   * 注意：宿主的 onTurnEnded 也会在 assistant 自己回完主动推送时触发；
-   * 这里只保证「用户回了就复位」，不保证每条主动推送都被判沉默。
+   * 任何用户回合结束都算互动：清沉默与挂起的推送（传 channel 仅复位该渠道，同时复位全局挂起）。
    */
-  registerUserTurn(now = this.now()): void {
-    const changed = this.data.pendingAt !== undefined || (this.data.silences ?? 0) !== 0
+  registerUserTurn(now = this.now(), channel?: string): void {
+    const b = this.bucketOf(channel)
+    let changed = this.data.pendingAt !== undefined || (this.data.silences ?? 0) !== 0
     this.data.pendingAt = undefined
     this.data.silences = 0
     this.data.lastUserTurnAt = now
+    if (b) {
+      if (b.pendingAt !== undefined || (b.silences ?? 0) !== 0) changed = true
+      b.pendingAt = undefined
+      b.silences = 0
+    }
     if (changed) this.writer.schedule(this.data)
   }
 
   /**
    * 模型回报用户对某条主动提醒的当场回应：接受复位 declines；婉拒 declines+1。
-   * 婉拒也是回应（口径同 pausecorner registerSettle）：同时清 pendingAt、silences 复位 0。
+   * 传 channel 时仅影响该渠道退避；不传时更新全局退避。
    */
-  registerFeedback(accepted: boolean): void {
+  registerFeedback(accepted: boolean, channel?: string): void {
+    const b = this.bucketOf(channel)
     if (accepted) {
-      this.data.declines = 0
+      if (b) b.declines = 0
+      else this.data.declines = 0
       this.writer.schedule(this.data)
       this.audit('feedback-accept', true)
       return
     }
-    this.data.declines = (this.data.declines ?? 0) + 1
-    this.data.pendingAt = undefined
-    this.data.silences = 0
+    if (b) {
+      b.declines = (b.declines ?? 0) + 1
+      b.pendingAt = undefined
+      b.silences = 0
+    } else {
+      this.data.declines = (this.data.declines ?? 0) + 1
+      this.data.pendingAt = undefined
+      this.data.silences = 0
+    }
     this.writer.schedule(this.data)
     this.audit('feedback-decline', false)
   }
@@ -287,16 +324,17 @@ export class RhythmScheduler {
     return resumed
   }
 
-  private gate(now: number, urgent: boolean, naturalShare: boolean, peek = false): { allowed: boolean; reason: string; energyPercent: number | null } {
+  private gate(now: number, urgent: boolean, naturalShare: boolean, peek = false, channel?: string): { allowed: boolean; reason: string; energyPercent: number | null } {
     const resumed = this.observe(now)
     const energy = this.pulseProvider?.().energyPercent
     const energyPercent = Number.isFinite(energy) ? Number(energy) : null
+    const ch = channel ? this.data.channels?.[canonicalRhythmChannel(channel)] : undefined
     // peek（status 用）只答「现在为什么不推」，不记沉默、不写审计——查询不许有写副作用。
     const block = (reason: string) => {
       if (!peek) this.audit(reason, false)
       return { allowed: false, reason, energyPercent }
     }
-    if (this.data.hushed) return block('hushed')
+    if (this.data.hushed || ch?.hushed) return block('hushed')
     if (resumed || now < this.resumeCooldownUntil) return block('resume-cooldown')
     if (isQuietTime(now, this.options.timezone, this.options.config.quietFrom, this.options.config.quietTo)) {
       return block('quiet-hours')
@@ -305,14 +343,21 @@ export class RhythmScheduler {
     if (dailyLimit > 0 && this.data.pushesToday + this.reservations.size >= dailyLimit) {
       return block('daily-limit')
     }
-    if (!urgent && this.data.pendingAt !== undefined) {
-      if (now - this.data.pendingAt >= SILENCE_WINDOW_MS) {
+    const pendingAt = channel ? ch?.pendingAt : this.data.pendingAt
+    const silences = channel ? (ch?.silences ?? 0) : (this.data.silences ?? 0)
+    if (!urgent && pendingAt !== undefined) {
+      if (now - pendingAt >= SILENCE_WINDOW_MS) {
         if (peek) {
-          // 只读视图：把「该记的沉默」算进读数，但真正记账留给 reserve。
-          if ((this.data.silences ?? 0) + 1 >= SILENCE_LIMIT) return block('silence-decay')
+          if (silences + 1 >= SILENCE_LIMIT) return block('silence-decay')
         } else {
-          this.data.silences = (this.data.silences ?? 0) + 1
-          this.data.pendingAt = undefined
+          if (channel) {
+            const b = this.bucketOf(channel)!
+            b.silences = (b.silences ?? 0) + 1
+            b.pendingAt = undefined
+          } else {
+            this.data.silences = (this.data.silences ?? 0) + 1
+            this.data.pendingAt = undefined
+          }
           this.writer.schedule(this.data)
           this.audit('silence', false)
         }
@@ -320,7 +365,8 @@ export class RhythmScheduler {
         return block('pending-response')
       }
     }
-    if (!urgent && (this.data.silences ?? 0) >= SILENCE_LIMIT) return block('silence-decay')
+    const silencesAfter = channel ? (this.data.channels?.[canonicalRhythmChannel(channel)]?.silences ?? 0) : (this.data.silences ?? 0)
+    if (!urgent && silencesAfter >= SILENCE_LIMIT) return block('silence-decay')
     const pulse = this.pulseProvider?.() ?? {}
     if (!urgent && energyPercent !== null && energyPercent < 25 && !pulse.positiveMood && !pulse.anniversaryToday) {
       return block('low-energy')
@@ -330,7 +376,8 @@ export class RhythmScheduler {
     // 情绪低落时把间隔拉长（factor 0.35 ≈ 间隔 ×2.9），到点提醒不受影响。
     const moodFactor = urgent ? 1 : Math.max(0.35, Math.min(1, Number(pulse.pushFactor ?? 1) || 1))
     // 婉拒退避：连续被婉拒后拉长间隔（×2 封顶 ×8），urgent 直通不受影响；daily-limit 不乘。
-    const declineFactor = urgent ? 1 : backoffMultiplier(this.data.declines ?? 0)
+    const declines = channel ? (ch?.declines ?? 0) : (this.data.declines ?? 0)
+    const declineFactor = urgent ? 1 : backoffMultiplier(declines)
     const minGap = baseGap * multiplier * declineFactor / moodFactor
     const latestReservation = Math.max(0, ...this.reservations.values())
     const previous = Math.max(this.data.lastPushAt, latestReservation)
@@ -339,11 +386,12 @@ export class RhythmScheduler {
     return { allowed: true, reason: 'allowed', energyPercent }
   }
 
-  reserve(options: { now?: number; urgent?: boolean; naturalShare?: boolean } = {}): { allowed: boolean; reason: string; commit: () => void; cancel: () => void } {
+  reserve(options: { now?: number; urgent?: boolean; naturalShare?: boolean; channel?: string } = {}): { allowed: boolean; reason: string; commit: () => void; cancel: () => void } {
     const now = options.now ?? this.now()
     const urgent = options.urgent === true
     const naturalShare = options.naturalShare === true
-    const result = this.gate(now, urgent, naturalShare)
+    const channel = options.channel
+    const result = this.gate(now, urgent, naturalShare, false, channel)
     if (!result.allowed) return { ...result, commit() {}, cancel() {} }
     const id = this.nextReservation++
     this.reservations.set(id, now)
@@ -356,7 +404,12 @@ export class RhythmScheduler {
         this.reservations.delete(id)
         this.data.pushesToday += 1
         this.data.lastPushAt = now
-        this.data.pendingAt = now
+        if (channel) {
+          const b = this.bucketOf(channel)!
+          b.pendingAt = now
+        } else {
+          this.data.pendingAt = now
+        }
         this.writer.schedule(this.data)
       },
       cancel: () => {
@@ -393,4 +446,32 @@ export class RhythmScheduler {
   }
 
   flush(): void { this.writer.flush() }
+}
+
+function sanitizeChannels(raw: unknown): Record<string, ChannelRhythmBucket> {
+  if (!raw || typeof raw !== 'object') return {}
+  const out: Record<string, ChannelRhythmBucket> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!v || typeof v !== 'object') continue
+    const rec = v as Record<string, unknown>
+    const key = canonicalRhythmChannel(k)
+    const bucket: ChannelRhythmBucket = {}
+    if (rec.hushed === true) bucket.hushed = true
+    if (Number.isFinite(rec.silences) && Number(rec.silences) > 0) bucket.silences = Math.floor(Number(rec.silences))
+    if (Number.isFinite(rec.pendingAt) && Number(rec.pendingAt) > 0) bucket.pendingAt = Number(rec.pendingAt)
+    if (Number.isFinite(rec.declines) && Number(rec.declines) > 0) bucket.declines = Math.floor(Number(rec.declines))
+    if (Object.keys(bucket).length) out[key] = bucket
+  }
+  return out
+}
+
+/** 统一私聊/群聊渠道键：纯账号与 qq:c2c:<id>/qq:private:<id> 全部归一到 dm:<id>，消除 life.reach 与 onEvent 键错位。 */
+export function canonicalRhythmChannel(raw: string): string {
+  const norm = normalizeChannelKey(raw)
+  if (!norm || norm === 'default') return 'default'
+  if (/(?:^|:)(?:group|channel|guild|room):/.test(norm)) return norm
+  const dmMatch = norm.match(/(?:^|:)(?:c2c|private|dm|dms|user):([^:]+)$/)
+  if (dmMatch?.[1]) return `dm:${dmMatch[1]}`
+  if (!norm.includes(':')) return `dm:${norm}`
+  return norm
 }

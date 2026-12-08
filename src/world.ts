@@ -1,3 +1,4 @@
+import { RoomSense } from './room.ts'
 /**
  * 人味 World（v0.3.0）：按子模块开关动态挂载，未启用的模块不启定时器、不注册工具、不占前缀。
  * 持久状态收在 `<dataDir>/humanlike/` 下，避免与独立安装的同名 World 冲突。
@@ -50,7 +51,7 @@ import { FeelingModule, rewriteFeelingNudge } from './modules/feeling/world.ts'
 import { DECLINE_MULTIPLIER_CAP, RhythmScheduler } from './rhythm.ts'
 import { CrossWorldAggregator } from './cross-world.ts'
 import { AgencyEngine } from './agency.ts'
-import { buildCompactModuleToolDecls, compactModuleTools } from './compact-tools.ts'
+import { buildCompactModuleToolDecls, compactModuleTools, rewriteCompactToolRefs } from './compact-tools.ts'
 import { buildDoctorSnapshot } from './doctor.ts'
 import { HumanlikeBus } from './bus.ts'
 
@@ -166,7 +167,7 @@ export class HumanlikeWorld implements World {
   private readonly hygiene: OutputHygiene
   private host: WorldHost | null = null
   private migration: MigrationResult | null = null
-  private lastGroupSpeaker = ''
+  private readonly room = new RoomSense()
 
   constructor(options: HumanlikeWorldOptions) {
     const raw = options.cfg
@@ -338,6 +339,7 @@ export class HumanlikeWorld implements World {
             return tone ?? pulseMod?.currentMoodLabel() ?? null
           },
           desireProvider: () => this.agency.desireToSpeak(),
+        isOthersTalking: () => this.room.isOthersTalking(this.agency.currentChannel()),
           onReachOut: (info) => {
             this.bus.emit('life:reached', info)
           },
@@ -377,7 +379,7 @@ export class HumanlikeWorld implements World {
       sceneMode: () => this.agency.activeSceneMode(),
       isGroupCold: (threshold) => this.agency.isGroupCold(threshold),
       hasCopiedSample: (reply) => voiceModRef?.hasCopiedSample(reply) ?? false,
-      recordOutboundRound: (hasText) => this.agency.recordOutboundRound(hasText),
+      recordOutboundRound: (hasText) => { this.agency.recordOutboundRound(hasText); if (hasText && this.agency.currentChannel()) this.room.record({ channel: this.agency.currentChannel(), isBot: true }); },
       onFootprint: (kind, summary) => this.bus.emit('action:footprint', { kind, summary }),
     })
     if (pulseMod) {
@@ -473,7 +475,7 @@ export class HumanlikeWorld implements World {
       ...HUMANLIKE_FEEDBACK_TOOL_DECL,
       handler: async (args) => {
         const accepted = args.accepted === true
-        this.rhythm.registerFeedback(accepted)
+        this.rhythm.registerFeedback(accepted, this.agency.currentChannel() || undefined)
         this.bus.emit('rhythm:feedback', { accepted })
         if (accepted) return '已记下：接受了这次提醒，主动间隔恢复正常。'
         const backoff = Math.round(this.rhythm.status().backoff * 100) / 100
@@ -579,7 +581,7 @@ export class HumanlikeWorld implements World {
       if (part) Object.assign(vars, part)
       if (sceneMode === 'group' && GROUP_OMIT.has(mod.id)) continue
       if (sceneMode === 'work' && WORK_OMIT.has(mod.id)) continue
-      const rendered = this.renderModuleSection(mod.id, part ?? {})
+      const rawRendered = this.renderModuleSection(mod.id, part ?? {}, sceneMode); const rendered = this.cfg.compactTools !== false ? rewriteCompactToolRefs(rawRendered) : rawRendered
       if (rendered) sections.push(rendered)
     }
     vars['humanlike.rpBoost'] = this.custom.renderRpBoost(
@@ -592,14 +594,21 @@ export class HumanlikeWorld implements World {
     const customSections = this.custom.renderEnabledModules(customScope)
     const agencySection = sceneMode === 'group' ? '' : this.agency.toPromptSection()
     const fatigueHint = this.styleFatigueHint()
+    const affMod = this.modules.find((x) => x.id === 'affinity')?.world as AffinityWorld | undefined
+    const activeSpeaker = activeCh ? this.room.lastSpeakerOf(activeCh) : ''
+    const speakerBriefLine = activeSpeaker && affMod ? affMod.speakerBrief(activeSpeaker) : ''
     let groupRolesHint = ''
+    let roomCue = ''
     if (sceneMode === 'group') {
-      const m = this.agency.currentChannel().match(/(?:^|[.:])(?:group|channel)[.:]([^.:]+)/)
-      const aff = this.modules.find((x) => x.id === 'affinity')?.world as AffinityWorld | undefined
-      const line = m?.[1] && aff ? aff.groupRolesHint(m[1]) : ''
-      const warmth = this.lastGroupSpeaker && aff ? aff.socialWarmthHint(this.lastGroupSpeaker) : ''
-      const roleLines = [line, warmth].filter(Boolean)
+      const m = activeCh.match(/(?:^|[.:])(?:group|channel)[.:]([^.:]+)/)
+      const line = m?.[1] && affMod ? affMod.groupRolesHint(m[1]) : ''
+      const moodLine = m?.[1] && affMod ? affMod.groupMoodHint(m[1]) : ''
+      const warmth = activeSpeaker && affMod ? affMod.socialWarmthHint(activeSpeaker) : ''
+      const roleLines = [line, moodLine, speakerBriefLine, warmth].filter(Boolean)
       if (roleLines.length) groupRolesHint = `## 群内角色印象\n${roleLines.join('\n')}`
+      roomCue = this.room.renderGroupCue(activeCh)
+    } else if (speakerBriefLine) {
+      groupRolesHint = `## 当前对象提醒\n${speakerBriefLine}`
     }
     const workModeHint = sceneMode === 'work'
       ? '## 当前语境（技术/讨论）\n先把问题、结论与修改建议直白说透，不必强行带入情绪底色或卖萌尾音。'
@@ -614,6 +623,7 @@ export class HumanlikeWorld implements World {
       ...(fatigueHint ? [fatigueHint] : []),
       ...(groupRolesHint ? [groupRolesHint] : []),
       ...(workModeHint ? [workModeHint] : []),
+      ...(roomCue ? [roomCue] : []),
       ...(recencyAnchor ? [recencyAnchor] : []),
     ]
     vars['humanlike.sections'] = allSections.length
@@ -627,7 +637,7 @@ export class HumanlikeWorld implements World {
     return this.cfg.feeling.promptMode !== 'coexist' && this.modules.some((mod) => mod.id === 'feeling')
   }
 
-  private renderModuleSection(id: HumanlikeModuleName, v: Record<string, string>): string {
+  private renderModuleSection(id: HumanlikeModuleName, v: Record<string, string>, sceneMode: 'group' | 'work' | 'private' = 'private'): string {
     const compact = this.cfg.compactTools !== false
     switch (id) {
       case 'affinity': {
@@ -635,7 +645,7 @@ export class HumanlikeWorld implements World {
         const count = v['affinity.count'] ?? '0'
         const emotions = this.moodAxesMode ? '' : (v['affinity.emotions'] || '当前情绪平稳。')
         const tip = compact
-          ? '需要时可用 `humanlike_affinity`（`action=get/adjust/list/group_vibe_get/group_vibe_set`）查或更新关系、称呼、雷点与群画风。'
+          ? (sceneMode === 'group' ? '可用 `humanlike_affinity` 查关系或记群画风/气氛。' : '需要时可用 `humanlike_affinity`（`action=get/adjust/list/group_vibe_get/group_vibe_set`）查或更新关系、称呼、雷点与群画风。')
           : '需要时可用 `humanlike_affinity_get` 查某人关系（附 `groupId` 可顺带查看群氛围）、`humanlike_affinity_adjust` 更新关系或称呼/标签/雷点、`humanlike_group_vibe` 记录群画风（普通聊天自动计分，情绪与档位仅供参考）。'
         return [
           this.moodAxesMode ? '## 人物关系' : '## 人物关系与情绪',
@@ -793,7 +803,7 @@ export class HumanlikeWorld implements World {
               throw error
             }
           }
-          let text = event.text
+          let text = (this.cfg.compactTools !== false && typeof event.text === 'string') ? rewriteCompactToolRefs(event.text) : event.text
           // Round 2+5：主动联系（life.reach）优先从待分享口袋或 pulse 由头中挑具体话题，告别“在吗/干嘛呢”
           if (modId === 'life' && event.type === 'life.reach' && typeof text === 'string') {
             const pocket = this.agency.pickShareable()
@@ -877,9 +887,13 @@ export class HumanlikeWorld implements World {
   async onEvent(event: EventEnvelope): Promise<void> {
     if (isInboundChatMessage(event)) {
       const sk = String(event.senderKey || 'default')
-      this.agency.touchChannel(sk, String(event.text || ''))
-      const senderId = String((event.meta as { senderId?: unknown; userId?: unknown } | undefined)?.senderId ?? (event.meta as { userId?: unknown } | undefined)?.userId ?? '').trim()
-      this.lastGroupSpeaker = senderId
+      const text = String(event.text || '')
+      this.agency.touchChannel(sk, text)
+      const meta = (event.meta ?? {}) as { senderId?: unknown; userId?: unknown; mentioned?: unknown; atMe?: unknown }
+      const senderId = String(meta.senderId ?? meta.userId ?? '').trim()
+      const mentionedBot = meta.mentioned === true || meta.atMe === true || /@你/.test(text)
+      this.room.record({ channel: sk, senderId, isBot: false, mentionedBot })
+      this.rhythm.registerUserTurn(Date.now(), sk)
     }
     const feeling = this.modules.find((m) => m.id === 'feeling')?.world as FeelingModule | undefined
     if (feeling) await feeling.refreshBridge().catch(() => undefined)

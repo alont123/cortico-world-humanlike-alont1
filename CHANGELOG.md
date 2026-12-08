@@ -1,5 +1,26 @@
 <!-- Owner: src/world.ts and src/definition.ts -->
 
+## 0.9.4
+
+- **Bug 优雅修复**：
+  - `canonicalRhythmChannel()` 统一私聊渠道键（纯账号与 `qq:c2c:<id>`/`qq.private.<id>` 全部归一到 `dm:<id>`），彻底消除 `life.reach` 与 `onEvent` 分账错位；
+  - `compact-tools.ts` 新增基于 `COMPACT_MODULE_SPECS` 单一数据源的 `rewriteCompactToolRefs()`，在 `compactTools` 模式下自动改写所有子模块前缀、推送事件与工具回执里的旧独立工具名。
+
+- **实时读空气模块（`src/room.ts` `RoomSense`）**：
+  - 按归一化渠道键（统一兼容 `qq:group:123` / `qq.group.123` / `dsh:c2c:xxx`）维护 10 分钟内存滚动窗口，输出粗粒度群空气提示（热聊 / 刚冷 / 双人密聊 / 自己话占比偏高 / 刚被 @），置于前缀末尾防击穿 Prefix Cache；
+  - 严格双人对话判定（3 分钟 ≥6 条 + 独立人类恰好 2 位 + 5 分钟无人 @bot），宁漏勿误；
+  - 按渠道维护 `lastSpeaker`，彻底根治多群并发时单槽 `lastGroupSpeaker` 串台。
+- **修复 `affinity.emotionBlock()` 红线与精准注入当前说话人雷点**：
+  - 彻底移除 `账号 xxx`、百分比、`upset/happy` 英文枚举与硬编码非 compact 工具名，改用无 ID 无数值自然等级短句；
+  - 新增 `speakerBrief()` 自动精准注入当前发言人的 `callAs` 与 `avoid` 雷点（最多 1 行，不把全群雷点塞进前缀）。
+- **动态群气氛 `GroupVibe.mood`（45 分钟 TTL）与群前缀抵账瘦身**：
+  - `humanlike_group_vibe(action="set")` 支持写入 `mood`（≤20 字），45 分钟自动过期；群聊场景裁短 `affinity` 工具提示行抵账。
+- **架构缺陷收口（分账 + 消双账 + 效用闸门）**：
+  - `RhythmScheduler` 的 `hush / declines / silences` 支持按渠道分账（每日额度仍全局），平滑兼容旧 `rhythm.json`；
+  - `MindWorld` 在挂载 `rhythm` 时不再重复记 `quietFrom / dailyPushes / pushGapSec`，统一交由 `rhythm.reserve()` 裁决；
+  - `AgencyEngine` 持久化 `groupColdStreaks`、扩充冷暖反馈正则（`哈哈哈哈/666/草/单个。`）并增加短闲聊 `work` 模式防误触保护；
+  - `utility.ts` 新增 `othersTalking` 成本项，`life.utilityGate`（默认 `false`）支持按需开启效用硬拦截。
+
 ## 0.9.3
 
 - **情绪引擎深化（`src/modules/feeling/inner/` + `src/world.ts`）**：
