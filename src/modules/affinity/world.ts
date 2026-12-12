@@ -128,8 +128,9 @@ export function normalizeAccountId(raw: unknown): string | null {
 }
 
 /** 判定外部事件是否为跨平台真实聊天消息（排除报时、回放、识图、撤回等派生材料）。 */
-export function isInboundChatMessage(event: { source?: string; type?: string; origin?: string; meta?: Record<string, unknown> }): boolean {
-  if (event.origin !== 'external') return false;
+export function isInboundChatMessage(event: { contextDelivery?: unknown; ephemeral?: unknown; source?: string; type?: string; origin?: string; meta?: Record<string, unknown> }): boolean {
+  if (event.origin !== 'external' || event.ephemeral === true || event.contextDelivery === 'archive-only') return false;
+  if (event.meta?.direction === 'outbound' || event.meta?.self === true) return false;
   if (event.meta?.materialKind || event.meta?.sourceEvent) return false;
   if (event.source && INTERNAL_SOURCES.has(event.source)) return false;
   const t = String(event.type ?? '');
@@ -329,12 +330,17 @@ export class AffinityWorld implements World {
       const first = rec.messageCursor === undefined;
       const today = nowIso(this.opts.timezone).slice(0, 10);
       const throughCursor = await host.store.latestCursor();
-      const events = await host.store.range({
-        origin: 'external', senderKey: id, toCursor: throughCursor,
+      const window = {
+        origin: 'external' as const, toCursor: throughCursor,
         ...(first
           ? { fromTs: new Date(parseTimeIn(this.opts.timezone, `${today}T00:00:00`)).toISOString() }
           : { fromCursor: rec.messageCursor! + 1 }),
-      });
+      };
+      // range 对 senderKey 做全等匹配，QQ Better 私聊键带 private: 前缀。
+      const events = [
+        ...await host.store.range({ ...window, senderKey: id }),
+        ...await host.store.range({ ...window, senderKey: `private:${id}` }),
+      ];
       if (this.host !== host) return;
       if (first) { rec.legacyQueryCount = rec.msgs; rec.msgs = 0; rec.messageCursor = 0; rec.lastAt = ''; }
       const seen = new Set<number>();
@@ -446,8 +452,8 @@ export class AffinityWorld implements World {
     }
     return {
       'affinity.favoredLine': favored === null
-        ? '- 没有特别指定的人：所有人都按好感分自然相处。\n'
-        : `- 最亲近的特别对象：${favored}（固定满分，不用再查）。\n`
+        ? ''
+        : `- 特别亲近的是 ${favored}。\n`
           + `  相处方式：${this.opts.cfg.favoredSay}\n`
           + favoredProfile
           + '  其他人则按各自的好感分自然相处。\n',
@@ -942,26 +948,7 @@ export class AffinityWorld implements World {
 
   private groupVibeTool(): ToolDef {
     return {
-      name: 'humanlike_group_vibe',
-      description:
-        '读写跨平台群聊/频道氛围卡（支持 QQ 群号、Discord 频道/服务器 ID、Telegram chat_id、微信群 ID 等）。'
-        + '用来记住不同群的画风、常玩梗或雷区（如「摸鱼游戏群、每晚十点开黑」「技术群别刷屏」），不常驻前缀，进群按需看。',
-      tags: ['write'],
-      parameters: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          action: { type: 'string', enum: ['get', 'set', 'list'], description: 'get=查指定群；set=更新/清除群氛围；list=列出记过的群。' },
-          groupId: { type: 'string', description: '群号或频道 ID（get/set 时必填）。' },
-          name: { type: 'string', description: 'set 可选：群名或备注（最多 24 字；传空串清除）。' },
-          vibe: { type: 'string', description: 'set 可选：群画风/气氛（如：摸鱼游戏群、爱阴阳反串，最多 40 字；传空串清除）。' },
-          notes: { type: 'string', description: 'set 可选：常玩梗、活跃习惯或雷区（最多 60 字；传空串清除）。' },
-          roleMember: { type: 'string', description: 'set 可选：群内熟人名字/称呼（最多 16 字），配合 roleLabel 记下他在群里的角色。' },
-          roleLabel: { type: 'string', description: 'set 可选：该群友的角色标签（如：架构大佬、开黑搭子，最多 20 字；传空串删除）。' },
-          mood: { type: 'string', description: 'set 可选：群内当下短期气氛（如：刚吵完架有点僵、大家在起哄，最多 20 字，45 分钟自动过期；传空串清除）。' },
-        },
-        required: ['action'],
-      },
+      ...GROUP_VIBE_DECL,
       handler: async (args) => {
         const action = String(args.action ?? '').trim();
         const groups = (this.data.groups ??= {});
@@ -1114,6 +1101,29 @@ function formatGroupRoles(roles: Record<string, string> | undefined): string {
     .join('、');
 }
 
+const GROUP_VIBE_DECL: Omit<ToolDef, 'handler'> = {
+  name: 'humanlike_group_vibe',
+  description:
+    '读写跨平台群聊/频道氛围卡（支持 QQ 群号、Discord 频道/服务器 ID、Telegram chat_id、微信群 ID 等）。'
+    + '用来记住不同群的画风、常玩梗或雷区（如「摸鱼游戏群、每晚十点开黑」「技术群别刷屏」），不常驻前缀，进群按需看。',
+  tags: ['write'],
+  parameters: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      action: { type: 'string', enum: ['get', 'set', 'list'], description: 'get=查指定群；set=更新/清除群氛围；list=列出记过的群。' },
+      groupId: { type: 'string', description: '群号或频道 ID（get/set 时必填）。' },
+      name: { type: 'string', description: 'set 可选：群名或备注（最多 24 字；传空串清除）。' },
+      vibe: { type: 'string', description: 'set 可选：群画风/气氛（如：摸鱼游戏群、爱阴阳反串，最多 40 字；传空串清除）。' },
+      notes: { type: 'string', description: 'set 可选：常玩梗、活跃习惯或雷区（最多 60 字；传空串清除）。' },
+      roleMember: { type: 'string', description: 'set 可选：群内熟人名字/称呼（最多 16 字），配合 roleLabel 记下他在群里的角色。' },
+      roleLabel: { type: 'string', description: 'set 可选：该群友的角色标签（如：架构大佬、开黑搭子，最多 20 字；传空串删除）。' },
+      mood: { type: 'string', description: 'set 可选：群内当下短期气氛（如：刚吵完架有点僵、大家在起哄，最多 20 字，45 分钟自动过期；传空串清除）。' },
+    },
+    required: ['action'],
+  },
+};
+
 /** 全部工具的声明;自描述要列出 tools() 能返回的每一个。 */
 export function affinityToolDecls(cfg: AffinityConfigSection, favoredId: number | string): ReadonlyArray<Omit<ToolDef, 'handler'>> {
   const normFav = normalizeAccountId(favoredId);
@@ -1167,26 +1177,6 @@ export function affinityToolDecls(cfg: AffinityConfigSection, favoredId: number 
     tags: ['read'],
     parameters: { type: 'object', additionalProperties: false, properties: {} },
   },
-  {
-    name: 'humanlike_group_vibe',
-    description:
-      '读写跨平台群聊/频道氛围卡（支持 QQ 群号、Discord 频道/服务器 ID、Telegram chat_id、微信群 ID 等）。'
-      + '用来记住不同群的画风、常玩梗或雷区（如「摸鱼游戏群、每晚十点开黑」「技术群别刷屏」），不常驻前缀，进群按需看。',
-    tags: ['write'],
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        action: { type: 'string', enum: ['get', 'set', 'list'], description: 'get=查指定群；set=更新/清除群氛围；list=列出记过的群。' },
-        groupId: { type: 'string', description: '群号或频道 ID（get/set 时必填）。' },
-        name: { type: 'string', description: 'set 可选：群名或备注（最多 24 字；传空串清除）。' },
-        vibe: { type: 'string', description: 'set 可选：群画风/气氛（如：摸鱼游戏群、爱阴阳反串，最多 40 字；传空串清除）。' },
-        notes: { type: 'string', description: 'set 可选：常玩梗、活跃习惯或雷区（最多 60 字；传空串清除）。' },
-        roleMember: { type: 'string', description: 'set 可选：群内熟人名字/称呼（最多 16 字），配合 roleLabel 记下他在群里的角色。' },
-        roleLabel: { type: 'string', description: 'set 可选：该群友的角色标签（如：架构大佬、开黑搭子，最多 20 字；传空串删除）。' },
-      },
-      required: ['action'],
-    },
-  },
+  GROUP_VIBE_DECL,
 ];
 }

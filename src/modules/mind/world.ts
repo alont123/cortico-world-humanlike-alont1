@@ -11,6 +11,8 @@ import { nowIso } from 'cortico/core/util.ts'
 import { MIND_CONFIG_GROUP, MIND_DEFAULTS, type MindConfigSection } from './config.ts'
 import { createDebouncedJsonWriter, readJsonSafe, type DebouncedJsonWriter } from '../../store-util.ts'
 import { classifyRetry } from '../../safety/retry-policy.ts'
+import { chatText } from '../../chat-events.ts'
+import { isInboundChatMessage } from '../affinity/world.ts'
 import type { RhythmScheduler } from '../../rhythm.ts'
 import type { CrossWorldAggregator } from '../../cross-world.ts'
 
@@ -341,7 +343,9 @@ export class MindWorld implements World {
   ): Promise<'sent' | 'blocked' | 'failed' | 'failed-permanent'> {
     const host = this.host
     if (!host) return 'failed'
-    const reservation = this.rhythm?.reserve({ urgent: gate.urgent, naturalShare: gate.naturalShare })
+    const reservation = this.rhythm?.reserve({
+      urgent: gate.urgent, naturalShare: gate.naturalShare, expectReply: type !== 'mind.freetime',
+    })
     if (reservation && !reservation.allowed) return 'blocked'
     try {
       for (const material of materials) {
@@ -373,17 +377,24 @@ export class MindWorld implements World {
     const gapMs = Math.max(30, this.cfg.freeTimeGapMin) * 60_000
     if (now - this.data.lastFreeAt < gapMs) return false
     try {
+      // 按静默时窗取齐事件，避免热闹群的尾部 400 条把较早的私聊挤掉。
       const events = await this.host!.store.range({
-        origin: 'external', fromTs: nowIso(this.timezone, new Date(now - gapMs)), limit: 400,
+        origin: 'external', fromTs: nowIso(this.timezone, new Date(now - gapMs)),
       })
       return !events.some((event) => {
-        if (event.origin !== 'external' || event.source === this.id || event.meta?.materialKind) return false
-        if (Date.parse(event.ts) < now - gapMs) return false
+        if (!isInboundChatMessage(event)) return false
+        const at = Date.parse(event.ts)
+        if (!Number.isFinite(at) || at < now - gapMs || at > now) return false
         if (this.cfg.freeTimeIgnoreGroupChat) {
-          const sk = String(event.senderKey ?? '')
-          const isGroup = sk.startsWith('group:')
-          const isMentioned = event.meta?.mentioned === true || /@你/.test(String(event.text ?? ''))
-          if (isGroup && !isMentioned) return false
+          const meta = event.meta ?? {}
+          const target = meta.conv ?? meta.target
+          const kind = target && typeof target === 'object' && 'kind' in target ? target.kind : meta.message_type
+          const isGroup = /^(group|channel|1)$/i.test(String(kind))
+            || /(?:^|[.:])(?:group|channel)[.:]/i.test(event.senderKey ?? '')
+          if (isGroup) {
+            return meta.atMe === true || meta.mentioned === true
+              || (meta.atMe == null && meta.mentioned == null && /@你/.test(chatText(event)))
+          }
         }
         return true
       })

@@ -138,15 +138,15 @@ test('0.9.4 RhythmScheduler 按渠道分账 hush/declines 且 utility 支持 oth
     assert.ok(busyRoom.terms.some((t) => t.label === '他人在热聊'))
 
     // 私聊渠道键统一：life.reach 用裸账号预约，onEvent 用 qq:c2c:<id> 复位同一桶
-    assert.equal(canonicalRhythmChannel('1655950985'), 'dm:1655950985')
-    assert.equal(canonicalRhythmChannel('qq:c2c:1655950985'), 'dm:1655950985')
-    assert.equal(canonicalRhythmChannel('qq.private.1655950985'), 'dm:1655950985')
-    const rsv = r.reserve({ now, channel: '1655950985' })
+    assert.equal(canonicalRhythmChannel('9000000001'), 'dm:9000000001')
+    assert.equal(canonicalRhythmChannel('qq:c2c:9000000001'), 'dm:9000000001')
+    assert.equal(canonicalRhythmChannel('qq.private.9000000001'), 'dm:9000000001')
+    const rsv = r.reserve({ now, channel: '9000000001' })
     assert.equal(rsv.allowed, true)
     rsv.commit()
-    assert.equal(r.reserve({ now: now + 120_000, channel: '1655950985' }).reason, 'pending-response')
-    r.registerUserTurn(now + 120_000, 'qq:c2c:1655950985')
-    assert.equal(r.reserve({ now: now + 180_000, channel: '1655950985' }).allowed, true)
+    assert.equal(r.reserve({ now: now + 120_000, channel: '9000000001' }).reason, 'pending-response')
+    r.registerUserTurn(now + 120_000, 'qq:c2c:9000000001')
+    assert.equal(r.reserve({ now: now + 180_000, channel: '9000000001' }).allowed, true)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

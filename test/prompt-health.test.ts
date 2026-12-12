@@ -91,14 +91,14 @@ test('自定义模块 scope 真裁剪：私聊省略 group 模块，群聊省略
     assert.match(allVars['humanlike.sections'], /开朗爽快/)
 
     // 进入私聊后物理省略 group 模块
-    await world.onEvent({ origin: 'external', source: 'qqbot', type: 'qq.message', senderKey: 'qq:c2c:1655950985', text: '早安' } as never)
+    await world.onEvent({ origin: 'external', source: 'qqbot', type: 'qq.message', senderKey: 'qq:c2c:9000000001', text: '早安' } as never)
     const privVars = await world.envPromptVars()
     assert.match(privVars['humanlike.sections'], /私聊才叫宝宝/)
     assert.doesNotMatch(privVars['humanlike.sections'], /群里别刷屏/)
     assert.match(privVars['humanlike.sections'], /开朗爽快/)
 
     // 进入群聊后物理省略 private 模块
-    await world.onEvent({ origin: 'external', source: 'qqbot', type: 'qq.message', senderKey: 'qq:group:1139198053', text: '哈哈哈' } as never)
+    await world.onEvent({ origin: 'external', source: 'qqbot', type: 'qq.message', senderKey: 'qq:group:9000000002', text: '哈哈哈' } as never)
     const grpVars = await world.envPromptVars()
     assert.doesNotMatch(grpVars['humanlike.sections'], /私聊才叫宝宝/)
     assert.match(grpVars['humanlike.sections'], /群里别刷屏/)

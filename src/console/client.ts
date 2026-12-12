@@ -1,5 +1,5 @@
 import { a11yPass, el, ensureStyles, GATE_REASON_TEXT, gateTimeText, skeletonCard } from './ui-helpers.ts'
-import { renderGroupRolesCard, renderInsightsCards } from './insights-card.ts'
+import { renderGroupRolesCard, renderInsightsCards, type InsightsOverviewSlice } from './insights-card.ts'
 // 人味扩展可视化养成台（浏览器端 ESM bundle，由 esbuild 打包至 dist/console.js）。
 // 自包含类型与轻量样式，完全适配 Cortico 宿主控制台明暗主题。
 
@@ -36,16 +36,13 @@ interface CustomModule {
   updatedAt: string
 }
 
-interface OverviewData {
+interface OverviewData extends InsightsOverviewSlice {
   preset: string
   rpBoostBuiltin: boolean
   compactTools: boolean
   lifeProfile: string
   lifeSummary: string
   enabledModules: Array<{ id: string; label: string }>
-  aiClicheHits?: number
-  recentClicheHits?: Array<{ at: string; kind: string; excerpt: string }>
-  agency?: { preferences?: string[]; footprints?: Array<{ kind: string; summary: string; at: number }> }
   affinity: null | {
     favoredId: string | null
     people: Array<{
@@ -100,6 +97,7 @@ interface OverviewData {
     bridge: FeelingBridgeView
   }
   voice?: null | {
+    statsOnly?: boolean
     learnEnabled: boolean
     cursor: number
     lastError: string
@@ -759,6 +757,8 @@ function mountStudio(ctx: ConsolePanelContext): void {
       box.appendChild(quick)
     }
 
+    box.append(...renderInsightsCards(state, act, confirmAction))
+
     if (state.voice) {
       const v = state.voice
       const vCard = el('div', 'hl-card')
@@ -797,8 +797,10 @@ function mountStudio(ctx: ConsolePanelContext): void {
         vCard.appendChild(el('div', 'hl-muted', '暂无口风场合记录。'))
       }
 
-      vCard.appendChild(el('div', 'hl-count', `待审核学话候选（${v.candidates.length} 条）`))
-      if (v.candidates.length) {
+      if (v.statsOnly) {
+        vCard.appendChild(el('div', 'hl-muted', '仅统计模式已开启。新消息不留待审原话，已收录的例句仍保留。'))
+      } else vCard.appendChild(el('div', 'hl-count', `待审核学话候选（${v.candidates.length} 条）`))
+      if (!v.statsOnly && v.candidates.length) {
         const cList = el('div', 'hl-list')
         for (const c of v.candidates) {
           const row = el('div', 'hl-item')
@@ -815,7 +817,7 @@ function mountStudio(ctx: ConsolePanelContext): void {
           cList.appendChild(row)
         }
         vCard.appendChild(cList)
-      } else {
+      } else if (!v.statsOnly) {
         vCard.appendChild(el('div', 'hl-muted', '暂无待审核学话候选。'))
       }
       box.appendChild(vCard)
@@ -869,7 +871,6 @@ function mountStudio(ctx: ConsolePanelContext): void {
     bkCard.append(bkRow)
     box.appendChild(bkCard)
 
-    for (const c of renderInsightsCards(state, act)) box.append(c)
     return box
   }
 
@@ -1196,12 +1197,12 @@ function mountStudio(ctx: ConsolePanelContext): void {
     // 老用户自定义提示词卡片
     const pCard = el('div', 'hl-card')
     pCard.append(el('h4', '', '老用户自定义提示词（不改写原有 CONSTITUTION / 记忆）'))
-    pCard.append(el('div', 'hl-muted', '适合已经养了一段时间、有自己聊天规则的用户：可选择保留内置 rpBoost 并追加，或完全用你的自定义提示词替代。'))
+    pCard.append(el('div', 'hl-muted', '这里仅调整聊天语感参考。留空时会读取配置中的补充提示词。替代模式没有可用的自定义内容时会沿用预设。'))
     const modeSel = el('select', 'hl-select')
     for (const [val, txt] of [
       ['append', '追加模式：保留内置 rpBoost，并在下方追加我的自定义提示词'],
       ['replace', '替代模式：完全用我的自定义提示词替代内置 rpBoost'],
-      ['off', '纯净模式：关闭内置 rpBoost，仅注入我的自定义提示词与自定义模块'],
+      ['off', '关闭内置语感参考，保留自定义规则、通用说明和已启用的状态'],
     ] as const) {
       const opt = el('option', '', txt)
       opt.value = val

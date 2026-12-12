@@ -429,7 +429,7 @@ test('0.7.9.1 Studio previewPrompt 前缀体检输出 warnings', async (t) => {
   await w.stop()
 })
 
-test('0.7.9.1 弱 RP 专项：连续 2 轮问号触发纠偏，近因锚点与清单腔哨兵生效', async (t) => {
+test('0.7.9.1 弱 RP 专项：连续 2 轮问号触发纠偏，语感只出现一次且清单腔哨兵生效', async (t) => {
   const dir = scratch(t)
   const w = new HumanlikeWorld({
     cfg: { ...worldCfg({}), rpBoost: true },
@@ -437,7 +437,8 @@ test('0.7.9.1 弱 RP 专项：连续 2 轮问号触发纠偏，近因锚点与�
     timezone: 'Asia/Shanghai',
   })
   const vars = await w.envPromptVars()
-  assert.ok(vars['humanlike.sections']?.includes('回话前记住'))
+  assert.match(vars['humanlike.rpBoost'], /聊天语感参考/)
+  assert.doesNotMatch(vars['humanlike.sections'], /回话前记住|聊天语感参考/)
 
   const tap = w.outputTap()!
   tap.onEvent({ type: 'text', text: '你今天吃饭了吗？' } as never)

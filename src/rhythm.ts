@@ -116,6 +116,8 @@ export class RhythmScheduler {
   private readonly file: string
   private readonly auditFile: string
   private readonly reservations = new Map<number, number>()
+  /** 只需覆盖这次挂载期的延迟回执，不把沿途所有群聊写进节律存档。 */
+  private readonly lastContactAt = new Map<string, number>()
   private nextReservation = 1
   private resumeCooldownUntil = 0
   private lastObservedAt = 0
@@ -199,21 +201,50 @@ export class RhythmScheduler {
     this.audit(on ? 'hush-on' : 'hush-off', false)
   }
 
-  /**
-   * 任何用户回合结束都算互动：清沉默与挂起的推送（传 channel 仅复位该渠道，同时复位全局挂起）。
-   */
+  private noteContact(key: string, now: number): void {
+    if (now <= (this.lastContactAt.get(key) ?? 0)) return
+    this.lastContactAt.delete(key)
+    this.lastContactAt.set(key, now)
+    if (this.lastContactAt.size > 512) this.lastContactAt.delete(this.lastContactAt.keys().next().value!)
+  }
+
+  /** 主动邀请已占用额度。对应的发送获受理时，才在这条会话里开始等回复。 */
+  registerAcceptedPush(now: number, channel: string): void {
+    if (!Number.isFinite(now) || now <= 0 || !channel?.trim()) return
+    const key = canonicalRhythmChannel(channel)
+    if (now <= (this.lastContactAt.get(key) ?? 0) || now <= (this.data.channels?.[key]?.pendingAt ?? 0)) return
+    this.noteContact(key, now)
+    this.bucketOf(channel)!.pendingAt = now
+    this.writer.schedule(this.data)
+  }
+
+  /** 延迟读到的入站只能回应发生在它之前的预约。 */
   registerUserTurn(now = this.now(), channel?: string): void {
-    const b = this.bucketOf(channel)
-    let changed = this.data.pendingAt !== undefined || (this.data.silences ?? 0) !== 0
-    this.data.pendingAt = undefined
-    this.data.silences = 0
-    this.data.lastUserTurnAt = now
-    if (b) {
-      if (b.pendingAt !== undefined || (b.silences ?? 0) !== 0) changed = true
-      b.pendingAt = undefined
-      b.silences = 0
+    if (!Number.isFinite(now)) return
+    let changed = false
+    const reset = (bucket: ChannelRhythmBucket) => {
+      if (bucket.pendingAt !== undefined && now < bucket.pendingAt) return
+      if (bucket.pendingAt === undefined && !bucket.silences) return
+      bucket.pendingAt = undefined
+      bucket.silences = 0
+      changed = true
     }
+    reset(this.data)
+    if (channel) {
+      const key = canonicalRhythmChannel(channel)
+      if (now >= (this.lastContactAt.get(key) ?? 0)) {
+        this.noteContact(key, now)
+        const b = this.data.channels?.[key]
+        if (b) reset(b)
+      }
+    }
+    this.data.lastUserTurnAt = Math.max(now, this.data.lastUserTurnAt ?? 0)
     if (changed) this.writer.schedule(this.data)
+  }
+
+  feedbackBackoff(channel?: string): number {
+    const bucket = channel ? this.data.channels?.[canonicalRhythmChannel(channel)] : this.data
+    return backoffMultiplier(bucket?.declines ?? 0)
   }
 
   /**
@@ -386,11 +417,12 @@ export class RhythmScheduler {
     return { allowed: true, reason: 'allowed', energyPercent }
   }
 
-  reserve(options: { now?: number; urgent?: boolean; naturalShare?: boolean; channel?: string } = {}): { allowed: boolean; reason: string; commit: () => void; cancel: () => void } {
+  reserve(options: { now?: number; urgent?: boolean; naturalShare?: boolean; channel?: string; expectReply?: boolean } = {}): { allowed: boolean; reason: string; commit: () => void; cancel: () => void } {
     const now = options.now ?? this.now()
     const urgent = options.urgent === true
     const naturalShare = options.naturalShare === true
     const channel = options.channel
+    const expectReply = options.expectReply !== false
     const result = this.gate(now, urgent, naturalShare, false, channel)
     if (!result.allowed) return { ...result, commit() {}, cancel() {} }
     const id = this.nextReservation++
@@ -403,12 +435,11 @@ export class RhythmScheduler {
         completed = true
         this.reservations.delete(id)
         this.data.pushesToday += 1
-        this.data.lastPushAt = now
-        if (channel) {
-          const b = this.bucketOf(channel)!
-          b.pendingAt = now
-        } else {
-          this.data.pendingAt = now
+        this.data.lastPushAt = Math.max(this.data.lastPushAt, now)
+        // 自己的空闲时间也消耗额度和间隔，但没人收到邀请，无需等用户回应。
+        if (expectReply) {
+          const bucket = this.bucketOf(channel) ?? this.data
+          bucket.pendingAt = now
         }
         this.writer.schedule(this.data)
       },

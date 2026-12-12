@@ -60,6 +60,7 @@ test('0.8.0 AgencyEngine 隔夜情绪余温跨日注入且用过一次即消', (
 test('0.8.0 VoiceWorld 分群独立口风卡优先于通用 group 卡并平滑回退', (t) => {
   const dir = scratch(t)
   let active = 'qq-official.group:11111'
+  const baseTs = Date.parse('2026-12-06T10:00:00+08:00')
   const vw = new VoiceWorld({
     dataDir: dir,
     timezone: 'Asia/Shanghai',
@@ -68,10 +69,11 @@ test('0.8.0 VoiceWorld 分群独立口风卡优先于通用 group 卡并平滑�
       promptScenes: 'group',
       learn: { ...VOICE_DEFAULTS.learn, enabled: true, minMessages: 5 },
     },
+    // 显式时钟：否则按真实时间做半衰期加权，样本一过夜就掉到门槛以下
+    now: () => baseTs + 10_000,
     activeChannel: () => active,
   })
   const learn = (vw as unknown as { data: { learn: Parameters<typeof ingestMessages>[0] } }).data.learn
-  const baseTs = Date.parse('2026-12-06T10:00:00+08:00')
 
   // 给通用 group 灌入 5 条（含群 22222），给群 11111 单独灌入 5 条超短句
   const msgs = []
@@ -169,7 +171,7 @@ test('0.9.0 AffinityWorld 群内角色关系网读写与群聊按需注入', asy
   assert.ok(vibe)
   const setRes = String(await vibe.handler({
     action: 'set',
-    groupId: '1139198053',
+    groupId: '9000000002',
     name: '捏捏库项目开发组',
     vibe: '正经开发兼吐槽',
     roleMember: '云朵',
@@ -184,7 +186,7 @@ test('0.9.0 AffinityWorld 群内角色关系网读写与群聊按需注入', asy
     source: 'qqbot',
     type: 'qq.message',
     origin: 'external',
-    senderKey: 'group:1139198053',
+    senderKey: 'group:9000000002',
     text: '大家好',
   } as never)
   const vars = await w.envPromptVars()

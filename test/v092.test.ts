@@ -77,13 +77,13 @@ test('0.9.2 Studio 养成台支持管理偏好、足迹、AI 腔明细、群角�
       (world as unknown as { invokeStudio(m: string, a: unknown[]): Promise<unknown> }).invokeStudio(m, a)
 
     // 登记群角色并通过 overview 读回
-    await invoke('upsertGroupRole', [{ groupId: '1139198053', member: '老王', label: '毒舌策划' }])
+    await invoke('upsertGroupRole', [{ groupId: '9000000002', member: '老王', label: '毒舌策划' }])
     const ov = await invoke('overview') as {
       affinity: { groups: Array<{ id: string; roles: Record<string, string> }> }
       recentClicheHits: unknown[]
       agency: { preferences: string[]; footprints: unknown[] }
     }
-    assert.equal(ov.affinity.groups.find((g) => g.id === '1139198053')?.roles['老王'], '毒舌策划')
+    assert.equal(ov.affinity.groups.find((g) => g.id === '9000000002')?.roles['老王'], '毒舌策划')
     assert.ok(Array.isArray(ov.recentClicheHits))
     assert.ok(Array.isArray(ov.agency.preferences))
 
@@ -93,7 +93,7 @@ test('0.9.2 Studio 养成台支持管理偏好、足迹、AI 腔明细、群角�
       origin: 'external',
       source: 'qqbot',
       type: 'qq.message',
-      senderKey: 'qq:group:1139198053',
+      senderKey: 'qq:group:9000000002',
       text: '随便说一句',
       meta: { senderId: '999888' },
     } as never)
@@ -102,9 +102,9 @@ test('0.9.2 Studio 养成台支持管理偏好、足迹、AI 腔明细、群角�
     assert.match(vars['humanlike.sections'], /不太待见/)
 
     // 删除群角色
-    await invoke('removeGroupRole', [{ groupId: '1139198053', member: '老王' }])
+    await invoke('removeGroupRole', [{ groupId: '9000000002', member: '老王' }])
     const ov2 = await invoke('overview') as { affinity: { groups: Array<{ id: string; roles: Record<string, string> }> } }
-    assert.equal(ov2.affinity.groups.find((g) => g.id === '1139198053')?.roles['老王'], undefined)
+    assert.equal(ov2.affinity.groups.find((g) => g.id === '9000000002')?.roles['老王'], undefined)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

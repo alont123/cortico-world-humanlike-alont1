@@ -1,8 +1,8 @@
 {
   "name": "cortico-world-humanlike-alont1",
-  "version": "0.9.4",
+  "version": "0.9.7",
   "type": "module",
-  "description": "全平台模块化人味 World（DeepSeek / 弱 RP 深度去鱼八股 + 强模型零束缚 + 可视化人味养成台）：支持 QQ/Discord/Telegram/微信/飞书/Console，私聊撒娇不降温、水群短脆去 AI 味",
+  "description": "Cortico 人味扩展，管理角色的兴趣、作息、交情、情绪与共同经历，提供可配置的聊天语感、主动联系和养成台。",
   "license": "MIT",
   "author": "ALonT1",
   "keywords": [
@@ -16,6 +16,7 @@
   "cortico": {
     "kind": "world",
     "api": 6,
+    "icon": "assets/icon.png",
     "describe": "describe.json",
     "webUiClient": "dist/console.js",
     "tags": [
@@ -26,10 +27,12 @@
       "memory",
       "internal-state",
       "sensitive-data",
+      "injection-risk",
       "high-cost"
     ]
   },
   "files": [
+    "assets",
     "src",
     "dist",
     "skills",
