@@ -494,10 +494,14 @@ export class HumanlikeWorld implements World {
   private appendIntentFailure(toolName: string, args: Record<string, unknown>): void {
     try {
       mkdirSync(this.moduleDataDir, { recursive: true })
+      // 学梗写盘失败也不能把账号和笔记另存一份。精简工具只保留已知操作名。
+      const learn = toolName === 'humanlike_learn' || toolName.startsWith('humanlike_learn_')
+      const action = toolName === 'humanlike_learn' ? args.action : undefined
+      const operation = typeof action === 'string' && ['note', 'forget', 'recall', 'search'].includes(action) ? { action } : {}
       const line = JSON.stringify({
         at: new Date().toISOString(),
         tool: toolName,
-        args: sanitizeIntent(args),
+        args: learn ? operation : sanitizeIntent(args),
       }) + '\n'
       appendFileSync(join(this.moduleDataDir, 'humanlike.intent-log.jsonl'), line, 'utf8')
     } catch {

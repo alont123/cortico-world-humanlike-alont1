@@ -70,6 +70,15 @@ function sameNoteKey(a: string, b: string): boolean {
   return normalizeNoteKey(a) === normalizeNoteKey(b);
 }
 
+/** 在同类同名候选中优先原文。旧档可能同时有 AB / ＡＢ，甚至有两条 AB。 */
+function selectNote(candidates: Note[], key: string): Note | string | undefined {
+  const literal = candidates.filter((n) => n.key === key);
+  if (literal.length > 1) return `[ambiguous] 同类中有 ${literal.length} 条原文相同的笔记，请先整理旧档。`;
+  if (literal.length) return literal[0];
+  if (candidates.length > 1) return `[ambiguous] 匹配到 ${candidates.length} 条同类笔记，请用原文 key 指定。`;
+  return candidates[0];
+}
+
 function parseNoteKind(value: unknown): NoteKind | null {
   return NOTE_KINDS.find((k) => k === value) ?? null;
 }
@@ -142,31 +151,21 @@ export class LearnWorld implements World {
     }
   }
 
-  private save(): void {
+  /** 写盘成功后才替换内存快照，失败时调用方可以安全重试。 */
+  private save(next: Note[]): boolean {
     try {
-      writeJsonAtomic(this.file, { version: 1, notes: this.notes }, 1);
+      writeJsonAtomic(this.file, { version: 1, notes: next }, 1);
+      this.notes = next;
+      return true;
     } catch (e) {
       this.host?.log.error(`学习笔记落盘失败: ${String(e)}`);
+      return false;
     }
   }
 
   /** 备份恢复后从磁盘重读；learn 直接写盘，没有待写缓冲。 */
   reload(): void {
     this.load();
-  }
-
-  /** 同类同名的旧条目替换掉，别攒重复。容量由调用方在写入前检查，这里绝不静默丢数据。 */
-  private upsert(note: Note): boolean {
-    let i = this.notes.findIndex((n) => n.kind === note.kind && n.key === note.key);
-    // force 绕过硬拦时，若只有归一化同名的同类条目，合并进它，别并存两份。
-    if (i < 0) i = this.notes.findIndex((n) => n.kind === note.kind && sameNoteKey(n.key, note.key));
-    if (i >= 0) {
-      this.notes[i] = note;
-    } else {
-      this.notes.push(note);
-    }
-    this.save();
-    return i >= 0;
   }
 
   /** 列表里怎么指代一条笔记。 */
@@ -261,8 +260,7 @@ export class LearnWorld implements World {
   }
 
   async stop(): Promise<void> {
-    this.host = null;
-    this.save();
+    // 每次变更都已同步落盘，停止时回写可能覆盖刚恢复的文件。
     this.host = null;
   }
 
@@ -311,7 +309,8 @@ export class LearnWorld implements World {
       tags: ['write'],
       parameters: NOTE_PARAMS,
       handler: async (args) => {
-        const kind: NoteKind = parseNoteKind(args.kind) ?? 'term';
+        const kind = args.kind === undefined ? 'term' : parseNoteKind(args.kind);
+        if (!kind) return '[bad input] kind 必须是 term、person 或 game';
         const key = String(args.key ?? '').trim();
         const meaning = String(args.meaning ?? '').trim();
         // undefined=没给（沿用旧值），空串=显式清空。
@@ -324,9 +323,8 @@ export class LearnWorld implements World {
         if (!key) return '[bad input] key 不能为空';
         if (!meaning) return '[bad input] meaning 不能为空';
 
-        const old = this.notes.find((n) => n.kind === kind && n.key === key);
-        // 归一化同名的条目：upsert 会合并它，所以容量检查不该拒绝。
-        const twin = this.notes.find((n) => n.kind === kind && sameNoteKey(n.key, key));
+        const keep = selectNote(this.notes.filter((n) => n.kind === kind && sameNoteKey(n.key, key)), key);
+        if (typeof keep === 'string') return keep;
         const { exact, near } = this.similarNotes(key, kind);
 
         // 同包内的真实正本：人物档案。只读，不写回；逐字段比对，避免短词误报。
@@ -340,17 +338,15 @@ export class LearnWorld implements World {
           }
         }
 
-        if (!old) {
+        if (keep?.key !== key) {
           if (exact.length && !force) {
             return `[duplicate] 已有同主题条目：${exact.slice(0, 3).map((n) => this.noteLabel(n)).join('、')}。\n`
               + '若确是同一件事，先 humanlike_learn_recall 看旧内容，合并后改记（同 kind 同 key 会覆盖）；若只是重名，加 force: true。';
           }
-          if (!twin && this.notes.length >= this.opts.cfg.maxNotes) return this.capacityMessage(key);
+          if (!keep && this.notes.length >= this.opts.cfg.maxNotes) return this.capacityMessage(key);
         }
 
-        // force 会把归一化同名的 twin 合并掉，所以省略字段从 old ?? twin 取。
-        const keep = old ?? twin;
-        const replaced = this.upsert({
+        const entry: Note = {
           kind, key, meaning: meaning.slice(0, 200),
           usage: (usageArg === undefined || usageArg === '' ? keep?.usage ?? '' : usageArg).slice(0, 300),
           from: (fromArg === undefined ? keep?.from : fromArg) || '（没记来源）',
@@ -358,10 +354,12 @@ export class LearnWorld implements World {
           // 没显式给的字段沿用旧值；显式传空串则清空（正本指错了要能删掉）。
           canonical: canonicalArg === undefined ? keep?.canonical : canonicalArg || undefined,
           source: sourceArg === undefined ? keep?.source : sourceArg || undefined,
-        });
+        };
+        const next = keep ? this.notes.map((n) => n === keep ? entry : n) : [...this.notes, entry];
+        if (!this.save(next)) return { failed: true as const, text: '[storage] 保存失败，笔记未更改。' };
         const label = kind === 'person' ? key : `「${key}」`;
         const lines = [
-          `${replaced ? '更新了' : '记住了'}：${label} —— ${meaning.slice(0, 60)}`,
+          `${keep ? '更新了' : '记住了'}：${label} —— ${meaning.slice(0, 60)}`,
           usageArg ? `（用法也记下了：${usageArg.slice(0, 60)}）` : '',
           profile.text ? '（已对照人物档案：只记档案里没有的补充。）' : '',
           near.length ? `（相近条目：${near.slice(0, 3).map((n) => this.noteLabel(n)).join('、')}；若同一件事请先合并）` : '',
@@ -417,6 +415,7 @@ export class LearnWorld implements World {
         const key = String(args.key ?? '').trim();
         if (!key) return '[bad input] key 不能为空';
         const kind = parseNoteKind(args.kind);
+        if (args.kind !== undefined && !kind) return '[bad input] kind 必须是 term、person 或 game';
         const hits = this.notes.filter((n) => sameNoteKey(n.key, key));
         if (!hits.length) return `没学过「${key}」，没什么可删的。`;
         const kinds = [...new Set(hits.map((n) => n.kind))];
@@ -427,16 +426,13 @@ export class LearnWorld implements World {
           return `「${key}」没有 ${kind} 类的记录。现有：${kinds.join('、')}。`;
         }
         const inScope = hits.filter((n) => kind === null || n.kind === kind);
-        // 同类里优先原文精确匹配：旧档可能并存 AB / ＡＢ，不能一次全删。
-        const literal = inScope.filter((n) => n.key === key);
-        const targets = literal.length ? literal : inScope;
-        if (!literal.length && targets.length > 1) {
-          return `[ambiguous] 「${key}」匹配到 ${targets.length} 条同类笔记：${targets.map((n) => this.noteLabel(n)).join('、')}。请用原文 key 指定。`;
+        const target = selectNote(inScope, key);
+        if (typeof target === 'string') return target;
+        if (!target) return `没学过「${key}」，没什么可删的。`;
+        if (!this.save(this.notes.filter((n) => n !== target))) {
+          return { failed: true as const, text: '[storage] 删除失败，笔记未更改。' };
         }
-        const doomed = new Set(targets);
-        this.notes = this.notes.filter((n) => !doomed.has(n));
-        this.save();
-        return `删掉了${targets.length}条：${targets.map((n) => this.noteLabel(n)).join('、')}。`;
+        return `删掉了1条：${this.noteLabel(target)}。`;
       },
     };
   }

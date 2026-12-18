@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -375,7 +375,7 @@ test('learn：force 合并归一化同名条目时保留省略字段', async (t)
   assert.match(list, /群聊/)
 })
 
-test('learn：旧档同类异写并存时，forget 优先原文，匹配不唯一则报歧义', async (t) => {
+test('learn：旧档同类异写并存时，更新和删除优先原文，匹配不唯一则报歧义', async (t) => {
   const dir = scratch(t, 'humanlike-learn-legacy-dupe-')
   writeFileSync(join(dir, 'learn.json'), JSON.stringify({
     version: 1,
@@ -387,14 +387,119 @@ test('learn：旧档同类异写并存时，forget 优先原文，匹配不唯�
   const { tool } = makeLearn(t, {}, {}, dir)
   const forget = tool('humanlike_learn_forget')
   const recall = tool('humanlike_learn_recall')
+  const note = tool('humanlike_learn_note')
+  const before = readFileSync(join(dir, 'learn.json'))
+  assert.match(await note({ key: 'a b', kind: 'term', meaning: '改义', force: true }), /^\[ambiguous\]/)
+  assert.deepEqual(readFileSync(join(dir, 'learn.json')), before)
   const amb = await forget({ key: 'a b', kind: 'term' })
   assert.match(amb, /\[ambiguous\]/)
   assert.match(amb, /2 条/)
   let list = await recall({})
   assert.match(list, /半角释义/)
   assert.match(list, /全角释义/)
+  assert.match(await note({ key: 'ＡＢ', kind: 'term', meaning: '全角释义更新' }), /更新了/)
+  assert.match(await recall({}), /半角释义/)
   assert.match(await forget({ key: 'AB', kind: 'term' }), /删掉了1条/)
   list = await recall({})
   assert.doesNotMatch(list, /半角释义/)
-  assert.match(list, /全角释义/)
+  assert.match(list, /全角释义更新/)
 })
+
+test('learn：旧档原文也重名时，强制更新和删除均不猜目标', async (t) => {
+  const dir = scratch(t, 'learn-duplicate-')
+  const file = join(dir, 'learn.json')
+  const notes = ['甲义', '乙义'].map((meaning) => ({
+    kind: 'term', key: 'AB', meaning, usage: '', from: '旧档', at: '2026-01-01',
+  }))
+  writeFileSync(file, JSON.stringify({ version: 1, notes }))
+  const before = readFileSync(file)
+  const { tool } = makeLearn(t, {}, {}, dir)
+  const target = { kind: 'term', key: 'AB' }
+  assert.match(await tool('humanlike_learn_forget')(target), /^\[ambiguous\]/)
+  assert.match(await tool('humanlike_learn_note')({ ...target, meaning: '新义', force: true }), /^\[ambiguous\]/)
+  assert.deepEqual(readFileSync(file), before)
+})
+
+test('learn：传错类别时不回退到默认类别写入或删除', async (t) => {
+  const { tool } = makeLearn(t)
+  const note = tool('humanlike_learn_note')
+  await note({ key: '旧词', kind: 'term', meaning: '旧义' })
+  const target = { key: '旧词', kind: 'typo' }
+  assert.match(await note({ ...target, meaning: '改义', force: true }), /^\[bad input\]/)
+  assert.match(await tool('humanlike_learn_forget')(target), /^\[bad input\]/)
+  assert.match(await tool('humanlike_learn_recall')({}), /旧义/)
+})
+
+test('learn：无法落盘时新增、替换、删除均报失败，保留内存和原文件，恢复后可重试', async (t) => {
+  const root = scratch(t, 'learn-failure-')
+  const dir = join(root, 'data')
+  const saved = join(root, 'prior')
+  mkdirSync(dir)
+  const { world, tool, reopen } = makeLearn(t, {}, {}, dir)
+  const note = tool('humanlike_learn_note')
+  await note({ kind: 'term', key: '旧词', meaning: '旧义' })
+  const file = join(dir, 'learn.json')
+  const before = readFileSync(file)
+  const checkFailure = async (name: string, args: Record<string, unknown>) => {
+    const def = world.tools().find((x) => x.name === name)
+    assert.ok(def)
+    const result = await def.handler(args, {} as never)
+    assert.ok(typeof result !== 'string' && result.failed === true)
+    assert.match(result.text, /^\[storage\]/)
+    assert.ok(!result.text.includes(root))
+    const current = await tool('humanlike_learn_recall')({})
+    assert.match(current, /旧义/)
+    assert.doesNotMatch(current, /新义|改义/)
+  }
+  // 用同名普通文件挡住目录路径，不依赖系统权限位。
+  renameSync(dir, saved)
+  try {
+    writeFileSync(dir, 'occupied')
+    await checkFailure('humanlike_learn_note', { kind: 'term', key: '新词', meaning: '新义' })
+    await checkFailure('humanlike_learn_note', { kind: 'term', key: '旧词', meaning: '改义' })
+    await checkFailure('humanlike_learn_forget', { key: '旧词' })
+  } finally {
+    rmSync(dir, { force: true })
+    renameSync(saved, dir)
+  }
+  assert.deepEqual(readFileSync(file), before)
+  assert.match(await note({ kind: 'term', key: '旧词', meaning: '重试成功' }), /更新了/)
+  await world.stop()
+  const list = await reopen().tool('humanlike_learn_recall')({})
+  assert.match(list, /重试成功/)
+  assert.doesNotMatch(list, /新义|改义/)
+})
+
+test('learn：停止旧实例时不把旧快照覆盖到已恢复的笔记上', async (t) => {
+  const { world, reopen } = makeLearn(t)
+  await reopen().tool('humanlike_learn_note')({ kind: 'term', key: '甲', meaning: '恢复的内容' })
+  await world.stop()
+  assert.match(await reopen().tool('humanlike_learn_recall')({}), /恢复的内容/)
+})
+
+for (const compactTools of [true, false]) {
+  test(`learn：写入失败时保留失败标志，日志不记录账号、笔记和来源（compactTools=${compactTools}）`, async (t) => {
+    const dataDir = scratch(t, 'learn-intent-')
+    const world = new HumanlikeWorld({
+      cfg: { ...HUMANLIKE_DEFAULTS, preset: 'group', compactTools },
+      dataDir,
+      timezone: 'Asia/Shanghai',
+    })
+    t.after(() => world.stop())
+    const directory = join(dataDir, 'humanlike')
+    // 让最终的 rename 失败，同时保留可写的日志目录。
+    mkdirSync(join(directory, 'learn.json'), { recursive: true })
+    const name = compactTools ? 'humanlike_learn' : 'humanlike_learn_note'
+    const note = world.tools().find((tool) => tool.name === name)
+    assert.ok(note)
+    const entry = { kind: 'person', key: '测试账号', meaning: '示例正文', source: '示例来源' }
+    const out = await note.handler(compactTools ? { action: 'note', ...entry } : entry, {} as never)
+    assert.ok(typeof out !== 'string' && out.failed === true)
+    assert.match(out.text, /^\[storage\]/)
+    const log = readFileSync(join(directory, 'humanlike.intent-log.jsonl'), 'utf8')
+    assert.doesNotMatch(log, /测试账号|示例正文|示例来源/)
+    const record = JSON.parse(log)
+    assert.equal(record.tool, name)
+    assert.deepEqual(record.args, compactTools ? { action: 'note' } : {})
+  })
+}
