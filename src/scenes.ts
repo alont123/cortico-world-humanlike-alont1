@@ -84,8 +84,8 @@ export const MODULE_GUIDE: Record<HumanlikeModuleName, { label: string; purpose:
   },
   together: {
     label: '共同经历',
-    purpose: '记下共同经历和还没聊完的话题。',
-    stored: '共同回忆、未完话题和日期',
+    purpose: '按发言人和会话记住约定，改口能更新，说先别问就暂停。',
+    stored: '共同经历、待续话题、暂停主题、会话归属和消息指纹',
   },
   voice: {
     label: '说话口风',
@@ -114,7 +114,7 @@ export const MODULE_GUIDE: Record<HumanlikeModuleName, { label: string; purpose:
   },
   mind: {
     label: '惦记的事',
-    purpose: '到时间提醒她做想做的事，空闲时可发起新一轮。',
+    purpose: '到时间提醒她。空闲唤醒默认关闭，可在「一天几段自己的时间」单独设置。',
     stored: '待办、到期时间和提醒状态',
   },
   learn: {

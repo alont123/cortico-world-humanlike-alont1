@@ -270,6 +270,8 @@ test('普通用户可以在养成台启用校准，关闭即停，期间不加�
   const dir = mkdtempSync(join(tmpdir(), 'humanlike-repeat-'))
   const cfg = structuredClone(HUMANLIKE_DEFAULTS)
   cfg.preset = 'custom'
+  cfg.rpBoost = true
+  cfg.groupCues = false // 单独测试语气校准的启停
   for (const k of Object.keys(cfg.modules) as (keyof typeof cfg.modules)[]) cfg.modules[k] = false
   const w = new HumanlikeWorld({ dataDir: dir, cfg, timezone: 'Asia/Shanghai' })
   t.after(async () => {

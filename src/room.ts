@@ -1,25 +1,19 @@
-/**
- * 实时读空气（RoomSense）：按归一化渠道键维护 10 分钟内存滚动窗口。
- *
- * 设计原则：
- * 1. 纯内存滚动，不每条群消息写盘；重启自然清零，符合「当下场子温度」语义。
- * 2. 粗粒度分桶输出（不输出精确分钟数），且放进前缀末尾，避免击穿 KV Prefix Cache。
- * 3. 严格双人对话判定（3 分钟内 ≥6 条 + 独立发言人恰好 2 位 + 5 分钟内无人 @bot），宁漏勿误。
- * 4. 按渠道记录 lastSpeaker，根治多群并发时单槽串台。
- */
-
+/** 一群一个十分钟窗口。只记方向、发言人、消息号和时间，不记正文。 */
 const WINDOW_MS = 10 * 60_000
 const DUO_WINDOW_MS = 3 * 60_000
 const DUO_MIN_MSGS = 6
-const MENTION_GRACE_MS = 5 * 60_000
 const MAX_EVENTS_PER_CHANNEL = 60
 const MAX_CHANNELS = 48
 
 export interface RoomMessageEvent {
   channel: string
+  /** 同一个群号经不同接入端、账号送达时，不接续旧窗口。 */
+  stream?: string
   senderId?: string
   isBot?: boolean
   mentionedBot?: boolean
+  messageId?: string
+  extraSegment?: boolean
   at?: number
 }
 
@@ -28,37 +22,49 @@ interface StoredEvent {
   senderId: string
   isBot: boolean
   mentionedBot: boolean
+  messageId?: string
+  extraSegment?: boolean
 }
 
 interface ChannelWindow {
+  stream?: string
   events: StoredEvent[]
   lastInboundAt: number
-  lastMentionAt: number
   lastSpeaker: string
 }
 
 export interface RoomSnapshot {
-  /** 10 分钟内消息数 */
   msgCount: number
-  /** 10 分钟内独立人类发言人数 */
   activeHumans: number
-  /** 10 分钟内 bot 消息占比（0~1） */
+  /** 发出去的气泡在消息中的占比。一个发送动作可能拆成几条。 */
   botRatio: number
-  /** 是否处于严格双人私聊感（3 分钟 ≥6 条 & 恰好 2 位人类 & 5 分钟无人 @bot） */
+  botTurns: number
+  botBubbles: number
+  unansweredTurns: number
+  unansweredBubbles: number
   duoChat: boolean
-  /** 距上次被 @ 是否在 5 分钟内 */
+  /** 最近一条消息明确在找角色，后续旁聊不沿用旧点名。 */
   recentlyMentioned: boolean
-  /** 距上一条外部消息经过的毫秒数（无记录时为 Infinity） */
   idleMs: number
-  /** 该渠道最近一位人类发言人 ID */
   lastSpeaker: string
 }
 
-/** 统一归一化渠道键（兼容 qq:group:123 / qq.group.123 / dsh:c2c:xxx），消除多格式分裂。 */
 export function normalizeChannelKey(raw: string): string {
   const s = String(raw ?? '').trim()
   if (!s) return 'default'
   return s.replace(/\./g, ':').replace(/:+/g, ':').toLowerCase()
+}
+
+function pairTalking(events: StoredEvent[], now: number, size: number) {
+  const last = events.filter((e) => now - e.at <= DUO_WINDOW_MS).slice(-size)
+  return (
+    last.length === size &&
+    last.every((e) => !e.isBot && e.senderId && !e.mentionedBot) &&
+    new Set(last.map((e) => e.senderId)).size === 2 &&
+    last.filter((e) => e.senderId === last[0].senderId).length >= 2 &&
+    last.filter((e) => e.senderId !== last[0].senderId).length >= 2 &&
+    last.filter((e, i) => i && e.senderId !== last[i - 1].senderId).length >= 2
+  )
 }
 
 export class RoomSense {
@@ -66,117 +72,129 @@ export class RoomSense {
 
   constructor(private readonly now: () => number = () => Date.now()) {}
 
-  record(ev: RoomMessageEvent): void {
+  clear(): void {
+    this.channels.clear()
+  }
+
+  private recent(channel: string, stream: string | undefined, now: number) {
+    const win = this.channels.get(normalizeChannelKey(channel))
+    if (!win || (stream !== undefined && win.stream !== stream)) return []
+    return win.events.filter((e) => e.at >= now - WINDOW_MS && e.at <= now)
+  }
+
+  author(channel: string, stream: string, id: string, at: number): 'self' | 'other' | undefined {
+    const rows = this.recent(channel, stream, at).filter((e) => e.messageId === id)
+    return rows.length === 1 ? (rows[0].isBot ? 'self' : 'other') : undefined
+  }
+
+  /** 本句是明确点名的提问时，向前看同一窗口里此前的五句。 */
+  afterPair(channel: string, stream: string, at: number): boolean {
+    return pairTalking(this.recent(channel, stream, at), at, DUO_MIN_MSGS - 1)
+  }
+
+  /** 只在这位发言人紧接角色上一条回复时，才考虑无点名的短追问。 */
+  followsReply(channel: string, stream: string, who: string, at: number): boolean {
+    const events = this.recent(channel, stream, at)
+    const last = events.at(-1)
+    if (!last?.isBot || at - last.at > 120_000) return false
+    const prior = events.reverse().find((e) => !e.isBot)
+    return !!who && prior?.senderId === who && at - prior.at <= DUO_WINDOW_MS
+  }
+
+  /** 返回是否是新的可计数气泡。平台重投相同消息号时不重复记账。 */
+  record(ev: RoomMessageEvent): boolean {
     const key = normalizeChannelKey(ev.channel)
     const at = Number.isFinite(ev.at) ? (ev.at as number) : this.now()
     let win = this.channels.get(key)
-    if (!win) {
-      if (this.channels.size >= MAX_CHANNELS) {
+    if (!win || win.stream !== ev.stream) {
+      if (!win && this.channels.size >= MAX_CHANNELS) {
         const oldest = this.channels.keys().next().value
         if (oldest) this.channels.delete(oldest)
       }
-      win = { events: [], lastInboundAt: 0, lastMentionAt: 0, lastSpeaker: '' }
-      this.channels.set(key, win)
+      win = { stream: ev.stream, events: [], lastInboundAt: 0, lastSpeaker: '' }
     }
     const senderId = String(ev.senderId ?? '').trim()
     const isBot = Boolean(ev.isBot)
-    const mentionedBot = Boolean(ev.mentionedBot)
-    win.events.push({ at, senderId, isBot, mentionedBot })
-    if (win.events.length > MAX_EVENTS_PER_CHANNEL) {
-      win.events.splice(0, win.events.length - MAX_EVENTS_PER_CHANNEL)
-    }
+    win.events = win.events.filter((e) => e.at >= at - WINDOW_MS)
+    if (ev.messageId && win.events.some((e) => e.isBot === isBot && e.messageId === ev.messageId))
+      return false
+    win.events.push({
+      at,
+      senderId,
+      isBot,
+      mentionedBot: !!ev.mentionedBot,
+      messageId: ev.messageId,
+      extraSegment: ev.extraSegment,
+    })
+    if (win.events.length > MAX_EVENTS_PER_CHANNEL) win.events.shift()
     if (!isBot) {
       win.lastInboundAt = Math.max(win.lastInboundAt, at)
-      // 明确传入空身份时清掉上一位，避免把匿名来信套到上一位的交情上。
       if (ev.senderId !== undefined) win.lastSpeaker = senderId
     }
-    if (mentionedBot) {
-      win.lastMentionAt = Math.max(win.lastMentionAt, at)
-    }
-    this.pruneChannel(win, at)
+    this.channels.delete(key)
+    this.channels.set(key, win)
+    return true
   }
 
   lastSpeakerOf(channel: string): string {
     const win = this.channels.get(normalizeChannelKey(channel))
-    return win?.lastSpeaker ?? ''
+    return win && this.now() - win.lastInboundAt <= WINDOW_MS ? win.lastSpeaker : ''
   }
 
   snapshot(channel: string, now = this.now()): RoomSnapshot {
     const win = this.channels.get(normalizeChannelKey(channel))
-    if (!win) {
-      return {
-        msgCount: 0,
-        activeHumans: 0,
-        botRatio: 0,
-        duoChat: false,
-        recentlyMentioned: false,
-        idleMs: Number.POSITIVE_INFINITY,
-        lastSpeaker: '',
+    const evs = this.recent(channel, undefined, now)
+    const humans = new Set<string>()
+    let botBubbles = 0,
+      botTurns = 0,
+      unansweredTurns = 0,
+      unansweredBubbles = 0
+    for (const e of evs) {
+      if (e.isBot) {
+        botBubbles++
+        unansweredBubbles++
+        if (!e.extraSegment) {
+          botTurns++
+          unansweredTurns++
+        }
+      } else {
+        if (e.senderId) humans.add(e.senderId)
+        if (e.mentionedBot) unansweredTurns = unansweredBubbles = 0
       }
     }
-    this.pruneChannel(win, now)
-    const evs = win.events
-    const msgCount = evs.length
-    const humans = new Set<string>()
-    let botMsgs = 0
-    for (const e of evs) {
-      if (e.isBot) botMsgs += 1
-      else if (e.senderId) humans.add(e.senderId)
-    }
-    const recentlyMentioned = win.lastMentionAt > 0 && now - win.lastMentionAt <= MENTION_GRACE_MS
-    // 严格双人对话判定：3 分钟内 ≥6 条人类消息 + 独立发言人恰好 2 位 + 5 分钟内无人 @bot
-    const recentHumans = evs.filter((e) => !e.isBot && now - e.at <= DUO_WINDOW_MS)
-    const duoSpeakers = new Set(recentHumans.map((e) => e.senderId).filter(Boolean))
-    const duoChat = !recentlyMentioned && recentHumans.length >= DUO_MIN_MSGS && duoSpeakers.size === 2
-
+    const recentlyMentioned = evs.at(-1)?.mentionedBot === true
+    const duoChat = pairTalking(evs, now, DUO_MIN_MSGS)
     return {
-      msgCount,
+      msgCount: evs.length,
       activeHumans: humans.size,
-      botRatio: msgCount > 0 ? botMsgs / msgCount : 0,
+      botRatio: evs.length ? botBubbles / evs.length : 0,
+      botTurns,
+      botBubbles,
+      unansweredTurns,
+      unansweredBubbles,
       duoChat,
       recentlyMentioned,
-      idleMs: win.lastInboundAt > 0 ? Math.max(0, now - win.lastInboundAt) : Number.POSITIVE_INFINITY,
-      lastSpeaker: win.lastSpeaker,
+      idleMs: win?.lastInboundAt ? Math.max(0, now - win.lastInboundAt) : Number.POSITIVE_INFINITY,
+      lastSpeaker: win && now - win.lastInboundAt <= WINDOW_MS ? win.lastSpeaker : '',
     }
   }
 
-  /**
-   * 渲染粗粒度群空气提示（1 行，无精确分钟数防 KV Cache 击穿）；
-   * 无明显信号时返回空串（0 token）。
-   */
+  /** 仅查群况时显示。自动提示另需核验本轮收件人和批次。 */
   renderGroupCue(channel: string, now = this.now()): string {
     const snap = this.snapshot(channel, now)
-    if (snap.msgCount === 0 && !Number.isFinite(snap.idleMs)) return ''
-    if (snap.duoChat) {
-      return '群里此刻：像两个人在单独聊得挺密，没叫你时先别硬插话。'
+    if (snap.recentlyMentioned) return '群里此刻：刚有人在找你。'
+    if (snap.duoChat) return '群里此刻：两个人聊得挺密，没叫你时可以旁听。'
+    if (snap.unansweredTurns >= 2) return '群里此刻：上两次开口后像是没人接话，先等等。'
+    if (snap.unansweredBubbles >= 3 || (snap.botRatio >= 0.5 && snap.msgCount >= 4)) {
+      return '群里此刻：最近你发的消息占比偏高，先听听。'
     }
-    if (snap.botRatio >= 0.5 && snap.msgCount >= 4 && !snap.recentlyMentioned) {
-      return '群里此刻：最近你自己说话占比偏高，先收着点看大家聊。'
-    }
-    if (snap.activeHumans >= 3 && snap.msgCount >= 6) {
-      return snap.recentlyMentioned
-        ? '群里此刻：大家聊得正热，刚有人叫你，顺着接一句短的就行。'
-        : '群里此刻：大家聊得正热，有顺口的短梗再插一嘴。'
-    }
-    if (snap.idleMs >= 20 * 60_000 && Number.isFinite(snap.idleMs)) {
-      return '群里此刻：冷了好一会儿了。'
-    }
-    if (snap.recentlyMentioned) {
-      return '群里此刻：刚有人 @ 你。'
-    }
+    if (snap.activeHumans >= 3 && snap.msgCount >= 6) return '群里此刻：大家聊得正热。'
+    if (snap.idleMs >= 20 * 60_000 && Number.isFinite(snap.idleMs)) return '群里此刻：冷了好一会儿了。'
     return ''
   }
 
-  /** 是否存在他人在热聊（供 utility 计算 othersTalking 成本项，不打断别人对话）。 */
   isOthersTalking(channel: string, now = this.now()): boolean {
     const snap = this.snapshot(channel, now)
     return snap.duoChat || (snap.activeHumans >= 2 && snap.msgCount >= 6 && !snap.recentlyMentioned)
-  }
-
-  private pruneChannel(win: ChannelWindow, now: number): void {
-    const cutoff = now - WINDOW_MS
-    while (win.events.length > 0 && win.events[0].at < cutoff) {
-      win.events.shift()
-    }
   }
 }

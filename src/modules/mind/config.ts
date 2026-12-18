@@ -83,7 +83,7 @@ export const MIND_DEFAULTS: MindConfigSection = {
   quietFrom: 23,
   quietTo: 9,
   expireAfterH: 24,
-  freeTimePerDay: 3,
+  freeTimePerDay: 0,
   freeTimeGapMin: 180,
   freeTimeIgnoreGroupChat: false,
   freeTimeCue: '',
@@ -170,7 +170,7 @@ export const MIND_CONFIG_GROUP: ConfigGroup = {
         maximum: 12,
         'x-suffix': '段',
         'x-hot': true,
-        description: '推一条不带目标的事件，让她想做点什么就做点什么（也可以什么都不做）。0 = 不给。',
+        description: '默认 0，不因空闲唤醒。调大后每天最多给她这么多次自由时间，可能调用模型。已约好的到点提醒另算。',
       },
       'worlds.mind.freeTimeGapMin': {
         type: 'integer',

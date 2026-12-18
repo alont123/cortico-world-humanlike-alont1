@@ -26,8 +26,11 @@ test('语感参考允许闲聊跑题和认真多问，空状态不额外催记�
   const w = create(t)
   const vars = await w.envPromptVars()
   const boost = vars['humanlike.rpBoost']
-  assert.match(boost, /比他还离谱/)
-  assert.match(boost, /那几件事说清楚/)
+  assert.equal(boost, '')
+  assert.doesNotMatch(vars['humanlike.sections'], /说话语气|状态节奏|此刻心情/)
+  const optIn = await create(t, { rpBoost: true }).envPromptVars()
+  assert.doesNotMatch(optIn['humanlike.rpBoost'], /比他还离谱|站一边/)
+  assert.match(optIn['humanlike.rpBoost'], /那几件事说清楚/)
   assert.doesNotMatch(boost, /8[~～]24|只捡|只答|只挑一|回话前记住/)
   assert.doesNotMatch(vars['humanlike.sections'], /已有 0 件|今天记了 0 件|没有特别指定的人|回话前记住/)
   const custom = create(t, { rpBoost: false, customPrompt: '有时喜欢故意说反话' })
@@ -140,7 +143,7 @@ test('精简与展开模式下，全部模块的工具参数和默认说明与�
 test('普通聊天压低表演感，角色扮演还能即兴，替换时不夹带内置语感', async t => {
   const light = await create(t, { preset: 'light_chat' }).envPromptVars()
   const role = await create(t, { preset: 'roleplay' }).envPromptVars()
-  const full = await create(t).envPromptVars()
+  const full = await create(t, { rpBoost: true }).envPromptVars()
   for (const vars of [light, full]) assert.match(vars['humanlike.rpBoost'], /打趣可以夸张.*人名.*时间.*数字/)
   assert.match(role['humanlike.rpBoost'], /眼前的动作.*旁白里的心声留给对方.*说停/)
   assert.doesNotMatch(role['humanlike.rpBoost'], /追问真事|说不知道/)
@@ -150,4 +153,19 @@ test('普通聊天压低表演感，角色扮演还能即兴，替换时不夹�
   custom.setPrompt({ rpBoostMode: 'replace', customPrompt: '照自己的说法讲。' })
   const snap = await composePrompt({ cfg: HUMANLIKE_DEFAULTS, modules: [], scene: 'shared', custom, context: () => ({}) })
   assert.doesNotMatch(measurePrompt(template, snap).text, /追问真事|人名、时间、数字/)
+})
+
+test('关闭内置语感保留有记录的活动，模拟语气的措辞改变也不会混入前缀', async t => {
+  const custom = new CustomStore(scratch(t))
+  const input = { cfg:HUMANLIKE_DEFAULTS, custom, scene:'shared' as const, context:()=>({}),
+    modules:[{ id:'life' as const, label:'作息', world:{ envPromptVars:()=>({
+      'life.block':'模拟语气新版措辞，想多聊两句。\n下午看过星图',
+      'life.trace':'下午看过星图',
+    }) } }] }
+  const raw = await composePrompt(input)
+  assert.match(raw.vars['humanlike.sections'],/下午看过星图/)
+  assert.doesNotMatch(raw.vars['humanlike.sections'],/多聊/)
+  const full = await composePrompt({...input,cfg:{...HUMANLIKE_DEFAULTS,rpBoost:true}})
+  assert.match(full.vars['humanlike.sections'],/多聊/)
+  assert.equal(full.vars['humanlike.sections'].match(/下午看过星图/g)?.length,1)
 })

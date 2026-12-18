@@ -38,11 +38,12 @@ export const COMPACT_MODULE_SPECS: Partial<Record<HumanlikeModuleName, CompactMo
   },
   together: {
     name: 'humanlike_together',
-    description: '共同经历与待续话题管理工具（action=recall/note/thread/resolve）。',
+    description: '按会话和发言人记事。recall 查有效记录，可用 query 筛选，note 记经历，thread 开话题，revise 用 id 和新内容改口，resolve 结束话题。',
     actions: {
       recall: { tool: 'humanlike_together_recall' },
       note: { tool: 'humanlike_together_note' },
       thread: { tool: 'humanlike_together_thread' },
+      revise: { tool: 'humanlike_together_revise' },
       resolve: { tool: 'humanlike_together_resolve' },
     },
   },

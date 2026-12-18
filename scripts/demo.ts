@@ -13,12 +13,15 @@ const dir = resolve(process.argv[2] ?? 'preview')
 const { version, name } = JSON.parse(readFileSync('package.json', 'utf8'))
 const dataDir = mkdtempSync(join(tmpdir(), 'humanlike-demo-'))
 const samples: Record<string, number[][]> = {}
+const builtinByPreset: Record<string, boolean> = {}
 async function measure(preset: HumanlikePreset, mask?: number) {
   const cfg = structuredClone(HUMANLIKE_DEFAULTS)
   cfg.preset = preset
   if (mask !== undefined) cfg.modules = active(MODULE_NAMES.filter((k, j) => ((mask >> j) & 1) === 1))
   const w = new HumanlikeWorld({ cfg, dataDir, timezone: 'Asia/Shanghai' })
   const bill = (await w.webUi().invoke!('studio', 'footprint', [])) as Footprint
+  if (mask === undefined) builtinByPreset[preset] = bill.builtin
+  else assert.equal(bill.builtin, builtinByPreset[preset])
   const parts = ([...MODULE_NAMES, 'base'] as const).map((k) => bill.rows[k])
   assert.equal(
     bill.total.prefix.bytes,
@@ -59,6 +62,7 @@ const code = await build({
  import {ensureStyles} from './src/console/ui-helpers.ts'
  import {MODULE_NAMES,selectedModules} from './src/scenes.ts'
  const samples=${JSON.stringify(samples)}
+ const builtinByPreset=${JSON.stringify(builtinByPreset)}
  const base=${JSON.stringify(initial)}
  const box=document.querySelector('#scene')
  const control=new AbortController()
@@ -69,7 +73,7 @@ const code = await build({
  function mount(preset,custom){
    const report=structuredClone(base)
    report.preset=preset
-   report.builtin=preset!=='strong_model'
+   report.builtin=builtinByPreset[preset]
    report.custom=custom
    report.live=selectedModules(preset,custom)
    const mask=MODULE_NAMES.reduce((n,k,i)=>n+(custom[k]?(1<<i):0),0)

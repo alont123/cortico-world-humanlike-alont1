@@ -43,6 +43,7 @@ interface OverviewData extends InsightsOverviewSlice {
   sceneConsole?: boolean
   preset: string
   supportsStyleCue?: boolean
+  groupCues?: boolean
   rpBoostBuiltin: boolean
   compactTools: boolean
   lifeProfile: string
@@ -216,7 +217,7 @@ function mountStudio(ctx: ConsolePanelContext): void {
     {
       title: '水群短脆防刷屏',
       scope: 'group',
-      content: '群里消息多，挑最想接的那句就好。聊得起劲可以多说两句，大家换了话题就随他们去。',
+      content: '群里有人找你，挑重点一次说清。别人互聊时先听，大家换了话题就让上一句停在那里。',
     },
     {
       title: '温柔陪伴口吻',
@@ -541,6 +542,10 @@ function mountStudio(ctx: ConsolePanelContext): void {
     const c1 = el('div', 'hl-card')
     c1.append(el('h4', '', '当前运行配置'))
     c1.append(el('div', '', `场景预设：${isPreset(state.preset)?PRESET_TITLE[state.preset]:state.preset} · 作息包：${state.lifeProfile}`))
+    if (state.groupCues != null) {
+      const mode = state.preset === 'roleplay' ? '角色扮演时停用' : state.groupCues ? '已开启' : '已关闭'
+      c1.append(el('div', 'hl-muted', '群聊接话提醒 · ' + mode + '。可在扩展设置中单独调整，重启人味生效。'))
+    }
     c1.append(el('div', 'hl-muted', `内置 rpBoost：${state.rpBoostBuiltin ? '开启' : '关闭'} · 兼容模式：${state.custom.rpBoostMode}`))
     c1.append(el('div', 'hl-muted', `工具面：${state.compactTools ? '紧凑合并（省 token）' : '独立展开'}`))
     if (state.lifeSummary) {
@@ -1298,9 +1303,12 @@ function mountStudio(ctx: ConsolePanelContext): void {
     promptTa.oninput = () => { countLabel.textContent = `${promptTa.value.length} / 3000 字` }
     saveRow.append(savePromptBtn, countLabel)
     pCard.append(modeSel, promptTa)
+    if (state.supportsStyleCue === false) {
+      pCard.append(el('div', 'hl-muted', '当前场景未启用聊天语感参考。自定义内容仍生效。需要内置语感时，可在自定义场景的扩展设置中打开「聊天语感参考」。'))
+    }
     if (state.supportsStyleCue) {
       pCard.append(repeatLabel, repeatInfo)
-      if (!state.rpBoostBuiltin) pCard.append(el('div', 'hl-muted', '内置语感当前未启用，提醒暂不生效。'))
+      if (!state.rpBoostBuiltin) pCard.append(el('div', 'hl-muted', '内置语感当前未启用，套话提醒暂不生效。'))
     }
     pCard.append(saveRow)
     box.appendChild(pCard)

@@ -10,6 +10,20 @@ export function chatText(event: { text?: unknown; meta?: Record<string, unknown>
   return typeof event.text === 'string' ? event.text : ''
 }
 
+/** 原生 QQ 把消息号、群名和昵称放在正文前。仅对核实过的信封去头，保留正文中的 # 命令。 */
+export function incomingText(e: EventEnvelope): string {
+  const text = chatText(e)
+  if (e.source !== 'qq' || typeof e.meta?.messageText === 'string') return text
+  const head = /^(?:#(-?\d{1,22}) )?\[(私聊|群「[^\r\n]{1,160}」) \d\d?:\d\d\] ([^\r\n]{1,160}?)\((\d{1,22})\): /u.exec(text.slice(0, 512))
+  if (!head) return text
+  if ((head[2] === '私聊') !== ((e.meta?.conv as { kind?: unknown } | undefined)?.kind === 'private')) return ''
+  if (e.meta?.message_id != null && head[1] !== String(e.meta.message_id)) return ''
+  if (e.meta?.user_id != null && head[4] !== String(e.meta.user_id)) return ''
+  if (e.meta?.sender_name != null && head[3] !== e.meta.sender_name) return ''
+  const body = text.slice(head[0].length)
+  return e.type === 'qq.transcript' ? body.replace(/^\[QQ语音转写\] /u, '') : body
+}
+
 export function chatSpeaker(meta: Record<string, unknown> = {}): string {
   const sender = meta.sender && typeof meta.sender === 'object' ? meta.sender as Record<string, unknown> : {}
   const user = meta.user && typeof meta.user === 'object' ? meta.user as Record<string, unknown> : {}
@@ -65,7 +79,9 @@ export class ChatObserver {
     for (const e of [...events].sort((a, b) => a.cursor - b.cursor)) {
       if (!Number.isSafeInteger(e.cursor) || e.cursor <= this.cursor || e.cursor > end) continue
       this.cursor = e.cursor
-      if (e.origin !== 'external' || e.contextDelivery === 'archive-only' || e.ephemeral) continue
+      if (e.origin !== 'external' || e.ephemeral) continue
+      // 内置 QQ 的发送确认只归档。其他归档项可能是候选原件，不能当作已投递的聊天。
+      if (e.contextDelivery === 'archive-only' && !(e.source === 'qq' && e.type === 'qq.self')) continue
       try { this.visit(e) } catch { this.warn() }
     }
     this.cursor = end

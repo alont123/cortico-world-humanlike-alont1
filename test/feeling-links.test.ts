@@ -368,9 +368,11 @@ test('0.7.9 AgencyEngine 群聊连续冷场收敛冷却与入站重置', (t) => 
   assert.equal(agency.isGroupCold(2), false)
   agency.recordOutboundRound(true)
   assert.equal(agency.isGroupCold(2), true)
-  // 群里有人再次说话后重置冷场计数
+  // 只在明确接话时重置，路过的群消息不算
   now += 5000
   agency.touchChannel('qq-official.group:12345', '有人吗')
+  assert.equal(agency.isGroupCold(2), true)
+  agency.touchChannel('qq-official.group:12345', '你刚才说的那家在哪？', now, true)
   assert.equal(agency.isGroupCold(2), false)
 })
 

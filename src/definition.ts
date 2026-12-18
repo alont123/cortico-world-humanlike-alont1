@@ -12,7 +12,6 @@ import { REAL_TOOL_DECLS } from './modules/real/world.ts'
 import { PULSE_COMPACT_TOOL_DECL, PULSE_TOOL_DECLS } from './modules/pulse/world.ts'
 import { togetherToolDecls } from './modules/together/world.ts'
 import { VOICE_FREQUENCY_TOOL_DECL, VOICE_TOOL_DECL } from './modules/voice/world.ts'
-import { TOGETHER_DEFAULTS } from './modules/together/config.ts'
 import { HUMANLIKE_DEFAULTS, resolveEnabledModules, type HumanlikeConfigSection } from './config.ts'
 import { HumanlikeWorld, HUMANLIKE_AGENCY_TOOL_DECL, HUMANLIKE_DOCTOR_TOOL_DECL, HUMANLIKE_FEEDBACK_TOOL_DECL, buildCompactModuleToolDecls } from './world.ts'
 import { feelingToolDecls } from './modules/feeling/world.ts'
@@ -42,6 +41,9 @@ export const HUMANLIKE: WorldDefinition<HumanlikeConfigSection> = withWorldPanel
 
     // together
     if (enabled.together) {
+      if (cfg.together.autoTrack !== undefined && typeof cfg.together.autoTrack !== 'boolean') {
+        throw new Error('worlds.humanlike.together.autoTrack 要是布尔值')
+      }
       if (!Number.isFinite(cfg.together.keepDays) || cfg.together.keepDays < 1) {
         throw new Error('worlds.humanlike.together.keepDays 要是 ≥1 的天数')
       }
@@ -98,7 +100,7 @@ export const HUMANLIKE: WorldDefinition<HumanlikeConfigSection> = withWorldPanel
         PULSE_COMPACT_TOOL_DECL,
         ...PULSE_TOOL_DECLS,
         ...REAL_TOOL_DECLS,
-        ...togetherToolDecls(TOGETHER_DEFAULTS.favoredName, TOGETHER_DEFAULTS.favoredKey),
+        ...togetherToolDecls(),
         ...feelingToolDecls(),
       ]
       return describeTools([
@@ -115,8 +117,8 @@ export const HUMANLIKE: WorldDefinition<HumanlikeConfigSection> = withWorldPanel
       {
         type: 'humanlike.style',
         description: {
-          zh: '新预设在已发送的 QQ 回复出现套话时，随同会话下一批来信附上一句固定提醒。',
-          en: 'A short style tip for a confirmed QQ reply, carried by the next incoming batch in the same chat.',
+          zh: '随本轮同一会话的来信附一句群聊接话或语感提醒。无匹配时不出现，不单独唤醒。',
+          en: 'An optional turn-taking or style cue for an incoming batch in a single conversation. It cannot wake the model.',
         },
         trigger: 'piggyback',
         tags: ['snapshot'],
@@ -132,9 +134,10 @@ export const HUMANLIKE: WorldDefinition<HumanlikeConfigSection> = withWorldPanel
         trigger: 'flush',
       },
       {
-        type: 'together.thread',
-        description: { zh: '已登记的未结话头原文，按 external 外部资料投递；是否接话由 Persona 判断。', en: 'Recorded open-thread text delivered as external source material; the Persona decides whether to continue it.' },
+        type: 'together.ready',
+        description: '本人在原会话问起时，提示能否查到共同经历，或提醒到期的待续事项。仅随来信出现，不含姓名与原文。',
         trigger: 'piggyback',
+        tags: ['snapshot'],
       },
       { type: 'mind.due', description: '自订事项到点的内部调度通知', trigger: 'flush' },
       { type: 'mind.digest', description: '每日回顾的内部调度通知', trigger: 'flush' },

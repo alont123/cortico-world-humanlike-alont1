@@ -21,6 +21,8 @@ export interface HumanlikeConfigSection {
   migrateLegacyData: boolean
   /** 内置语感参考。 */
   rpBoost: boolean
+  /** 随当前群的真实来信提供简短旁听建议。 */
+  groupCues?: boolean
   /** 精简工具模式：把同类脉冲工具合并为 action 家族工具，减少工具表体积。 */
   compactTools: boolean
   /** 老用户可选补充提示词（也可以在「人味养成台」WebUI 里可视化编辑并切换追加/替代模式）。 */
@@ -52,7 +54,8 @@ export const HUMANLIKE_DEFAULTS: HumanlikeConfigSection = {
   enabled: false,
   preset: 'custom',
   migrateLegacyData: false,
-  rpBoost: true,
+  rpBoost: false,
+  groupCues: true,
   compactTools: true,
   customPrompt: '',
   modules: { ...HUMANLIKE_MODULES_DEFAULTS },
@@ -72,11 +75,11 @@ export function resolveEnabledModules(cfg: Partial<HumanlikeConfigSection> | und
   return selectedModules(cfg?.preset ?? 'custom', cfg?.modules)
 }
 
-/** 根据 preset 解析是否启用 rpBoost（strong_model 预设默认关闭，避免与强模型详细人设重复）。 */
+/** 预设沿用各自的语感策略，自定义场景只有明确开启时才启用。 */
 export function resolveRpBoost(cfg: Partial<HumanlikeConfigSection> | undefined): boolean {
   if (cfg?.preset === 'strong_model') return false
   if (guided(cfg?.preset) || cfg?.preset === 'companion' || cfg?.preset === 'group') return true
-  return cfg?.rpBoost !== false
+  return cfg?.rpBoost === true
 }
 
 /**
@@ -117,7 +120,13 @@ const HUMANLIKE_ROOT_GROUP: ConfigGroup = {
         type: 'boolean',
         title: '聊天语感参考',
         'x-hot': false,
-        description: '在 custom 预设中可开启。用几句话区分闲聊接梗、陪伴和认真提问，具体口吻交给角色。更改后请重启人味 World。',
+        description: '自定义场景默认关闭，保留原有口风。开启后提供闲聊参考及模拟作息语气，群聊接话提醒单独开关。更改后重启人味并重载前缀。',
+      },
+      'worlds.humanlike.groupCues': {
+        type: 'boolean',
+        title: '群聊接话提醒',
+        'x-hot': false,
+        description: '群友互聊、回复旁人或你已连发时，建议旁听。只喊在不在时建议简单应声，明确说不用回或接着追问时按当句提醒。「一起」开启自动记事后，点名问往事却查不到时也会提醒。只随本轮出现，不拦发送，不单独唤醒。角色扮演不启用。更改后重启人味。',
       },
       'worlds.humanlike.compactTools': {
         type: 'boolean',
@@ -147,7 +156,7 @@ const HUMANLIKE_ROOT_GROUP: ConfigGroup = {
         type: 'boolean',
         title: '启用：一起过的时间（together）',
         'x-hot': false,
-        description: '共同经历与悬着的话头。默认开启；修改后需重启人味 World 并重载前缀。',
+        description: '按会话与发言人记事。自定义默认开启，轻量闲聊和角色扮演不启用。改完重新挂载并重载前缀。',
       },
       'worlds.humanlike.modules.mind': {
         type: 'boolean',

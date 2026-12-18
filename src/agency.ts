@@ -219,12 +219,12 @@ export class AgencyEngine {
   }
 
   /** 记录通道消息并判断是否自然收尾，同时顺带更新最近分享话题的互动反馈。 */
-  touchChannel(channel: string, text: string, at = this.now()): { closed: boolean; reason?: 'explicit-farewell' | 'idle' } {
+  touchChannel(channel: string, text: string, at = this.now(), addressed = false): { closed: boolean; reason?: 'explicit-farewell' | 'idle' } {
     const clean = text.trim()
     const account = privatePocketAccount(channel)
     const personal = account ? this.data.sharedByRecipient?.[account] : undefined
     const recentShare = personal ?? this.data.lastSharedTopic
-    if (recentShare && at >= recentShare.at && at - recentShare.at <= 30 * 60_000 && clean) {
+    if ((!isGroupChannel(channel) || addressed) && recentShare && at >= recentShare.at && at - recentShare.at <= 30 * 60_000 && clean) {
       // 不感兴趣和临时忙分开处理。只保留自己的探索，不再把这条兴趣排给对方。
       const stopTopic = /^(?:我)?(?:真的?|完全|以后)?(?:对这个(?:话题)?(?:没兴趣|不感兴趣)|不想(?:再)?(?:听|聊)(?:这个|这事|这个话题)|(?:别|不要)(?:再)?(?:跟我)?(?:提|说|聊)(?:这个|这事|这个话题))(?:了|啦|啊|吧)?[。！!~～]*$/u.test(clean)
       if (stopTopic && recentShare.ideaId) this.book.keepPrivate(recentShare.ideaId)
@@ -239,7 +239,7 @@ export class AgencyEngine {
     const normKey = normalizeChannelKey(key)
     this.lastInboundChannel = key
     this.lastInboundText = clean.slice(0, 200)
-    if (isGroupChannel(key)) {
+    if (isGroupChannel(key) && addressed) {
       this.groupColdStreaks.set(normKey, 0)
       if (this.data.groupColdStreaks) delete this.data.groupColdStreaks[normKey]
     }

@@ -297,7 +297,8 @@ test('默认提示词只用聚合变量，feeling 段只出现一次', async (t)
     timezone: 'Asia/Shanghai',
   })
   const vars = await w.envPromptVars()
-  for (const name of used) assert.ok(vars[name]?.length, `${name} 为空`)
+  for (const name of used) assert.equal(typeof vars[name], 'string')
+  assert.equal(vars['humanlike.rpBoost'], '')
   assert.equal((vars['humanlike.sections'].match(/## 内在情绪/g) ?? []).length, 1)
 })
 

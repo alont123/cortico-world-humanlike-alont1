@@ -4,9 +4,11 @@ import type { ConfigGroup } from 'cortico/core/types.ts'
 export interface TogetherConfigSection {
   /** 攒下来的共同经历保留几天。太老的翻出来不像记得，像在查档案。 */
   keepDays: number;
-  /** 往系统前缀里放几条最近的共同经历。 */
+  /** 自动处理明确的记事、约定、改口、暂停和恢复。 */
+  autoTrack: boolean;
+  /** 旧设置只为配置往返保留。共同经历不再进入共享前缀。 */
   momentsInPrompt: number;
-  /** 往系统前缀里放几条还悬着的话头。 */
+  /** 旧设置只为配置往返保留。待续话题不再进入共享前缀。 */
   threadsInPrompt: number;
   /** 同一个话头最多悬几天，超了自动标成过期（不再进提示词） */
   threadExpireDays: number;
@@ -27,6 +29,7 @@ export interface TogetherConfigSection {
 
 export const TOGETHER_DEFAULTS: TogetherConfigSection = {
   keepDays: 21,
+  autoTrack: true,
   momentsInPrompt: 2,
   threadsInPrompt: 0,
   threadExpireDays: 14,
@@ -42,40 +45,34 @@ export const TOGETHER_CONFIG_GROUP: ConfigGroup = {
   schema: {
     type: 'object',
     title: '一起',
-    description: '她和他之间的事：一起做过什么、聊到哪没聊完。写进系统前缀，改完热生效。',
+    description: '共同经历按接入端、会话和发言人分别保存，只在对象明确时查阅。保存后重新挂载生效。',
     properties: {
       'worlds.together.keepDays': {
         type: 'integer', title: '共同经历保留', minimum: 1, maximum: 365,
-        'x-suffix': '天', 'x-hot': true,
-        description: '共同经历计数与 recall 工具的默认时间范围；更早记录仍保留在文件里。默认 21 天。',
+        'x-suffix': '天', 'x-hot': false,
+        description: '可回忆最近多少天的经历，默认 21 天。更早记录仍留在本地文件里。',
       },
-      'worlds.together.momentsInPrompt': {
-        type: 'integer', title: '前缀里展开几条最近经历', minimum: 0, maximum: 4,
-        'x-suffix': '条', 'x-hot': true,
-        description: '默认 2 条。前缀自动带最近两件具体经历（日期＋原文，截到 80 字），不靠模型主动调 recall；填 0 关闭。更早的原文仍可用 recall 工具读取。',
-      },
-      'worlds.together.threadsInPrompt': {
-        type: 'integer', title: '前缀里展开几条悬着的话头', minimum: 0, maximum: 4,
-        'x-suffix': '条', 'x-hot': true,
-        description: '兼容项：当前前缀不展开话头原文，只报数量；要看原文用 recall 工具。',
+      'worlds.together.autoTrack': {
+        type: 'boolean', title: '自动记事和跟进改口', 'x-hot': false,
+        description: '私聊或在群里叫到角色时，识别明确的记事与改口。「先别问」暂停相应话题，明确允许后恢复。关闭后仍可用工具手动管理，已有暂停保留。重新挂载后生效。',
       },
       'worlds.together.threadExpireDays': {
         type: 'integer', title: '话头最多悬', minimum: 1, maximum: 120,
-        'x-suffix': '天', 'x-hot': true,
-        description: '超过就自动标过期、不再进提示词。免得她追着问两周前的一句闲话。',
+        'x-suffix': '天', 'x-hot': false,
+        description: '到期后退出待续列表。',
       },
       'worlds.together.maxMomentsPerDay': {
         type: 'integer', title: '一天最多记几条', minimum: 1, maximum: 100,
-        'x-suffix': '条', 'x-hot': true,
-        description: '满了之后的记录请求会被拒。这是逼她挑重要的，不是在限制能力。',
+        'x-suffix': '条', 'x-hot': false,
+        description: '单日最多新增的共同经历条数，更新已有记录不消耗名额。',
       },
       'worlds.together.favoredKey': {
         type: 'string', title: '记在谁身上', 'x-hot': false,
-        description: '那个人的账号标识（支持 QQ 号、Discord/Telegram/微信/飞书 ID 等）。填了之后只有他的事进这个账。留空 = 谁都可以。',
+        description: '填写后只允许此账号读写自己的记录，按结构化发言人核对。留空时每人分别记。',
       },
       'worlds.together.favoredName': {
-        type: 'string', title: '怎么称呼他', 'x-hot': true,
-        description: '提示词和回执里用的称呼。默认「他」。',
+        type: 'string', title: '怎么称呼他', 'x-hot': false,
+        description: '旧工具调用中可接受的称呼。仍以本次发言人的账号为准。',
       },
       'worlds.together.flushMs': {
         type: 'integer', title: '落盘防抖', minimum: 100, maximum: 60_000,

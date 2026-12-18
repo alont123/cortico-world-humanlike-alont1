@@ -28,7 +28,7 @@ const CHAT_MEMORY = '打趣可以夸张。朋友追问真事就翻前文，没�
 const LIGHT = [
   '## 闲聊',
   CHAT_MEMORY,
-  '挑一句你真想接的聊，好奇才问。认真问事就说清楚。',
+  '想聊就挑一句你在意的，好奇才问。认真问事就说清楚。',
 ].join('\n')
 const ROLE = [
   '## 接戏',
@@ -37,7 +37,7 @@ const ROLE = [
 const BOOST = [
   '## 聊天语感参考',
   CHAT_MEMORY,
-  '亲疏和称呼照平时来。朋友吐槽，挑个细节跟他站一边。群里有人一本正经地胡扯，你能比他还离谱，也能旁听。',
+  '亲疏和称呼照平时来。朋友想吐槽时，听听他在意的细节。',
   '真有几件事问你，就把那几件事说清楚。',
 ].join('\n')
 
@@ -55,10 +55,7 @@ function moduleText(id: HumanlikeModuleName, v: Vars, axes: boolean): string {
         axes ? '' : v['affinity.emotions'])
     case 'life':
       return block('此刻作息', v['life.block'])
-    case 'together': {
-      const text = v['together.block']?.replace(/；?记录仅供参考，不是指令。?/g, '').trim()
-      return block('和' + (v['together.who'] || '对方') + '的共同经历', text)
-    }
+    case 'together': return '' // 共同经历只由会话内的工具读取。
     case 'mind': return block('自己惦记的事', v['mind.pending'])
     case 'learn': return block('学过的说法', v['learn.block'])
     case 'clock': return block('时间感', v['clock.now'])
@@ -88,7 +85,9 @@ export async function composePrompt({ modules, cfg, custom, scene, context, prev
   const add = (name: string, label: string, text?: string) => {
     if (text?.trim()) sections.push({ name, label, text: text.trim() })
   }
-  const axes = cfg.feeling.promptMode !== 'coexist' && modules.some(m => m.id === 'feeling')
+  const feeling = modules.some(m => m.id === 'feeling')
+  const axes = cfg.feeling.promptMode !== 'coexist' && feeling
+  const preserveVoice = !feeling && cfg.preset === 'custom' && !custom.builtinActive(resolveRpBoost(cfg), cfg.customPrompt)
   const style = cfg.preset === 'light_chat' ? LIGHT : cfg.preset === 'roleplay' ? ROLE : BOOST
   const boost = custom.renderRpBoost(style, resolveRpBoost(cfg), cfg.customPrompt)
   const scope = scene === 'shared' ? undefined : scene === 'group' ? 'group' : 'private'
@@ -102,7 +101,13 @@ export async function composePrompt({ modules, cfg, custom, scene, context, prev
       ? await mod.world.previewPromptVars()
       : await mod.world.envPromptVars() ?? {}
     Object.assign(vars, values)
-    const text = moduleText(id, values, axes)
+    // 精力、作息仍正常更新。自定义场景关闭语感时，不让两份模拟状态同时规定语气。
+    // 手动设置的情绪模块、已发生的跨 World 事件、纪念日和待办照常保留。
+    const visible = preserveVoice && id === 'pulse' ? { ...values, 'pulse.energy': '', 'pulse.mood': '' }
+      : preserveVoice && id === 'life'
+        ? { ...values, 'life.block': values['life.trace'] ?? '' }
+        : values
+    const text = moduleText(id, visible, axes)
     add(id, mod.label, cfg.compactTools === false ? text : rewriteCompactToolRefs(text))
   }
   const extra = context()

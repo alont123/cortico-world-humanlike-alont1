@@ -2,7 +2,8 @@ import type { EventEnvelope, RunPhase, WorldHost } from 'cortico/core/types.ts'
 import { chatStyleTip, skipChatStyle } from './hygiene.ts'
 import { RepeatStyle, type StyleSample } from './repeat-style.ts'
 import { isWorkRequest } from './scenes.ts'
-import { chatText } from './chat-events.ts'
+import { incomingText } from './chat-events.ts'
+import { groupHint } from './group-chat.ts'
 
 const WINDOW = 96
 const MAX_AGE = 30 * 60_000
@@ -27,20 +28,6 @@ function sent(e: EventEnvelope) {
       e.meta?.direction === 'outbound' &&
       e.meta?.delivery === 'accepted')
   )
-}
-
-/** 原生 QQ 把消息号、群名和昵称放在正文前。仅对核实过的信封去头，保留正文中的 # 命令。 */
-function incomingText(e: EventEnvelope): string {
-  const text = chatText(e)
-  if (e.source !== 'qq' || typeof e.meta?.messageText === 'string') return text
-  const head = /^(?:#(-?\d{1,22}) )?\[(私聊|群「[^\r\n]{1,160}」) \d\d?:\d\d\] ([^\r\n]{1,160}?)\((\d{1,22})\): /u.exec(text.slice(0, 512))
-  if (!head) return text
-  if ((head[2] === '私聊') !== room(e)?.startsWith('qq/private:')) return ''
-  if (e.meta?.message_id != null && head[1] !== String(e.meta.message_id)) return ''
-  if (e.meta?.user_id != null && head[4] !== String(e.meta.user_id)) return ''
-  if (e.meta?.sender_name != null && head[3] !== e.meta.sender_name) return ''
-  const body = text.slice(head[0].length)
-  return e.type === 'qq.transcript' ? body.replace(/^\[QQ语音转写\] /u, '') : body
 }
 
 /** 会话只有一个，且确实收到了下一轮来信，才检查已受理的上一条。 */
@@ -126,6 +113,9 @@ export function nextStyle(events: readonly EventEnvelope[], repeat?: RepeatStyle
 /** A single waiting renderer rides the next real batch. It never starts a model turn. */
 export class StyleCue {
   private cursor = 0
+  private baseline = 0
+  private deliveryEnd?: number
+  private notes?: { after: number; through: number }
   private epoch = 0
   private pending = false
   private batch?: { end: number; interleaved: boolean }
@@ -138,6 +128,7 @@ export class StyleCue {
     private readonly host: WorldHost,
     private readonly enabled: () => boolean,
     private readonly repeatOnly: () => boolean = () => false,
+    private readonly groups = false,
   ) {
     this.reset()
   }
@@ -167,8 +158,9 @@ export class StyleCue {
     this.pending = false
     this.batch = undefined
     this.cursor = -1
+    this.notes = this.deliveryEnd = undefined
     try {
-      this.cursor = this.host.store.latestCursor()
+      this.baseline = this.cursor = this.host.store.latestCursor()
       this.arm()
     } catch {
       this.warn()
@@ -184,8 +176,14 @@ export class StyleCue {
         this.selectedModel = model
       }
       if (phase.state === 'delivering') {
-        this.batch = { end: this.host.store.latestCursor(), interleaved: phase.round !== undefined }
+        this.deliveryEnd = this.host.store.latestCursor()
+        this.batch = { end: this.deliveryEnd, interleaved: phase.round !== undefined }
       } else {
+        if (this.deliveryEnd !== undefined) {
+          // Persona.onDelivery 的附注是在渲染之后、本轮进入模型之前才归档的。
+          this.notes = phase.state === 'model' ? { after: this.deliveryEnd, through: this.host.store.latestCursor() } : undefined
+          this.deliveryEnd = undefined
+        }
         if (this.batch && !this.batch.interleaved) {
           this.cursor = this.batch.end
           this.pending = false
@@ -224,7 +222,7 @@ export class StyleCue {
           this.cursor = batch?.end ?? -1
           try {
             this.arm()
-            if (!batch || from < 1 || batch.end < from || batch.interleaved || !this.enabled()) {
+            if (!batch || from < 1 || batch.end < from || batch.interleaved || (!this.groups && !this.enabled())) {
               this.repeat.disconnect()
               return null
             }
@@ -235,13 +233,33 @@ export class StyleCue {
               if (e.cursor >= from && e.cursor <= high) high = e.cursor - 1
               return false
             })
-            if (active !== this.epoch || this.stopped || !this.enabled()) return null
+            if (active !== this.epoch || this.stopped || (!this.groups && !this.enabled())) return null
             this.cursor = high
             if (high < from || high - from >= WINDOW) {
               this.repeat.disconnect()
               return null
             }
             const events = this.host.store.range({ fromCursor: from, toCursor: high, limit: WINDOW })
+            if (this.groups) {
+              // 只在确实有群消息时回看这一轮之前的有限窗口。参与判断的消息不进入共享前缀。
+              const notes = this.notes
+              const current = !notes ? events : events.filter(e => !(e.cursor > notes.after && e.cursor <= notes.through &&
+                e.origin === 'internal' && e.source === 'persona' && !e.senderKey && e.contextDelivery == null &&
+                (e.type === 'notice' || e.type === 'recall')))
+              const hint = groupHint(current, () => from <= this.baseline + 1 ? [] : this.host.store.range({
+                fromCursor: Math.max(this.baseline + 1, from - WINDOW),
+                toCursor: from - 1,
+                limit: WINDOW,
+              }))
+              if (hint) {
+                this.repeat.disconnect()
+                return hint
+              }
+            }
+            if (!this.enabled()) {
+              this.repeat.disconnect()
+              return null
+            }
             if (!this.repeatOnly()) return nextStyle(events)
             this.selectedModel = this.model()
             return nextStyle(events, this.repeat, this.selectedModel)

@@ -32,6 +32,8 @@ test('AgencyEngine activeSceneMode 与群聊冷场计数重置', (t) => {
 
   now += 5000
   agency.touchChannel('qq-official.group:12345', '有人吗')
+  assert.equal(agency.isGroupCold(2), true)
+  agency.touchChannel('qq-official.group:12345', '你刚才说的那家在哪？', now, true)
   assert.equal(agency.isGroupCold(2), false)
 
   agency.touchChannel('qq-official.c2c:111', '帮我看下 PR #1 的 typecheck 报错')

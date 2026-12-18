@@ -409,7 +409,7 @@ export class LifeWorld implements World {
     if (!preview && Date.now() - this.state.updatedAt > 5 * 60_000) this.markDirty()
     const trace = await this.crossWorld?.today(this.host)
     const crossWorldLine = trace?.available && trace.timeline.length ? `\n${trace.lifeSummary}` : ''
-    return { 'life.block': `${block}${crossWorldLine}` }
+    return { 'life.block': block + crossWorldLine, 'life.trace': crossWorldLine.trim() }
   }
 
   tools(): ToolDef[] {
@@ -516,7 +516,7 @@ export class LifeWorld implements World {
           description: '把她的时间线写进系统前缀：这会儿在干嘛、心情、今天遇到的事。',
           path: ENV_PROMPT_FILE,
           role: 'envPrompt',
-          vars: [{ name: 'life.block', description: '此刻的状态块（在干嘛／心情／精力／今天的小事）。' }],
+          vars: [{ name: 'life.block', description: '此刻的状态块（在干嘛／心情／精力／今天的小事）。' }, { name: 'life.trace', description: '有实际记录的跨扩展活动。' }],
         },
       ],
     };

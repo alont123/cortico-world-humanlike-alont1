@@ -2,6 +2,7 @@ import { measureFootprint, preferences } from './footprint.ts'
 import { minimal, quietScene, guided, type Preferences, type CostKey } from './scenes.ts'
 import { composePrompt, measurePrompt } from './prompt.ts'
 import { RoomSense } from './room.ts'
+import { groupEvent, recordGroup } from './group-chat.ts'
 import { ChatObserver, chatSpeaker, chatText } from './chat-events.ts'
 import { qqMessages } from './qq-messages.ts'
 /**
@@ -174,6 +175,7 @@ export class HumanlikeWorld implements World {
   private readonly room = new RoomSense()
   private observer: ChatObserver | null = null
   private styleCue?: StyleCue
+  private readonly together?: TogetherWorld
 
   private get builtinActive(): boolean {
     return this.custom.builtinActive(resolveRpBoost(this.cfg), this.cfg.customPrompt)
@@ -359,7 +361,10 @@ export class HumanlikeWorld implements World {
         }),
       })
     }
-    if (enabled.together) modules.push({ id: 'together', label: '一起过的时间', world: new TogetherWorld({ cfg: cfg.together, dataDir: moduleDataDir, timezone }) })
+    if (enabled.together) {
+      this.together = new TogetherWorld({ cfg: cfg.together, dataDir: moduleDataDir, timezone, groupCues: this.groupCues })
+      modules.push({ id: 'together', label: '一起过的时间', world: this.together })
+    }
     if (enabled.mind) modules.push({
       id: 'mind',
       label: '它自己惦记的事',
@@ -399,7 +404,8 @@ export class HumanlikeWorld implements World {
     this.hygiene = new OutputHygiene({
       isRpBoostOn: () => this.builtinActive,
       sceneMode: () => minimal(this.cfg.preset) ? 'private' : this.agency.activeSceneMode(),
-      isGroupCold: (threshold) => !minimal(this.cfg.preset) && this.agency.isGroupCold(threshold),
+      isGroupCold: (threshold = 2) => this.groupCues && !minimal(this.cfg.preset)
+        && this.room.snapshot(this.agency.currentChannel() ?? '').unansweredTurns >= threshold,
       hasCopiedSample: (reply) => voiceModRef?.hasCopiedSample(reply) ?? false,
       recordOutboundRound: (hasText) => {
         if (minimal(this.cfg.preset)) return
@@ -540,7 +546,7 @@ export class HumanlikeWorld implements World {
           const channel = String(args.target ?? '').trim()
           if (!/(?:^|[.:])(?:group|channel)[.:][A-Za-z0-9_-]+$/.test(channel)) return '请填当前群的完整会话键。'
           const cue = this.room.renderGroupCue(channel)
-          return cue || (this.agency.isGroupCold(2, channel) ? '上两次开口后还没人接话。' : '暂时看不出明显的群聊节奏。')
+          return cue || '暂时看不出明显的群聊节奏。'
         }
         if (action === 'idea') {
           try {
@@ -647,7 +653,7 @@ export class HumanlikeWorld implements World {
         agency: scene === 'group' || minimal(this.cfg.preset) ? '' : this.agency.toPromptSection(undefined, !this.observer && !preview),
         style: !this.observer && !this.styleCue && this.builtinActive ? this.styleFatigueHint() : '',
         relationships: this.relationshipContext(channel, scene === 'group'),
-        room: scene === 'group' ? this.room.renderGroupCue(channel) : '',
+        room: this.groupCues && scene === 'group' ? this.room.renderGroupCue(channel) : '',
       }),
     })
   }
@@ -667,9 +673,15 @@ export class HumanlikeWorld implements World {
     return lines.length ? '## 群内角色印象\n' + lines.join('\n') : ''
   }
 
+  private get groupCues(): boolean {
+    return this.cfg.groupCues !== false && this.cfg.preset !== 'roleplay'
+  }
+
   private configureStyleCue(): void {
     const host = this.host
-    const enabled = guided(this.cfg.preset) || (this.custom.repeatStyle && this.builtinActive)
+    const groups = this.groupCues
+    const style = () => guided(this.cfg.preset) || this.custom.repeatStyle
+    const enabled = groups || (style() && this.builtinActive)
     if (!host || !enabled || typeof host.pushDeferred !== 'function' || typeof host.drainPendingEvents !== 'function') {
       this.styleCue?.stop()
       this.styleCue = undefined
@@ -681,8 +693,9 @@ export class HumanlikeWorld implements World {
     }
     this.styleCue = new StyleCue(
       host,
-      () => this.builtinActive && (minimal(this.cfg.preset) || this.agency.activeSceneMode() !== 'work'),
+      () => style() && this.builtinActive && (minimal(this.cfg.preset) || this.agency.activeSceneMode() !== 'work'),
       () => this.custom.repeatStyle,
+      groups,
     )
   }
 
@@ -696,6 +709,7 @@ export class HumanlikeWorld implements World {
     this.host = host
     if (!minimal(this.cfg.preset)) this.rhythm.observe()
     this.receipts.clear()
+    this.room.clear()
     this.observer = minimal(this.cfg.preset) ? null : new ChatObserver(host, (event) => this.observeChat(event))
     this.configureStyleCue()
     const started: World[] = []
@@ -787,6 +801,7 @@ export class HumanlikeWorld implements World {
     for (const event of events) {
       if (event.source !== this.id || event.origin !== 'internal' || event.contextDelivery === 'archive-only' || event.ephemeral) continue
       const meta = event.meta ?? {}
+      if (event.type === 'together.ready' && meta.component === 'together') this.together?.settled()
       if (event.type === 'mind.freetime' && meta.component === 'mind' && typeof meta.interestKey === 'string') {
         this.agency.settleFreeTime(meta.interestKey)
       }
@@ -798,6 +813,7 @@ export class HumanlikeWorld implements World {
   }
 
   onRunPhase(phase: RunPhase): void {
+    this.together?.onRunPhase(phase)
     this.styleCue?.phase(phase)
     if (phase.state === 'model' || phase.state === 'idle') this.observer?.schedule()
   }
@@ -810,17 +826,27 @@ export class HumanlikeWorld implements World {
     if (!route || ['__proto__', 'constructor', 'prototype'].includes(route)) return
     const at = Date.parse(event.ts)
     const time = Number.isFinite(at) ? Math.min(Date.now(), at) : Date.now()
-    if (event.source === 'qqbot' && event.type === 'qq.sent') {
-      if (event.origin === 'external' && meta.direction === 'outbound' && meta.delivery === 'accepted'
-        && (meta.segmentIndex ?? 1) === 1 && /^group:[0-9]+$/.test(route)) {
-        this.agency.recordOutboundRound(true, route)
-        this.room.record({ channel: route, isBot: true, at: time })
+    const group = groupEvent(event)
+    if (group) {
+      const { first, speakers, engaged } = recordGroup(this.room, group)
+      if (first) this.agency.recordOutboundRound(true, group.channel)
+      if (speakers.length) {
+        this.agency.touchChannel(group.channel, chatText(event), group.at, engaged)
+        const affinity = this.modules.find(m => m.id === 'affinity')?.world as AffinityWorld | undefined
+        if (qqMessages(event)) affinity?.observePeople(speakers.map(p => p.account))
+        if (engaged) this.rhythm.registerUserTurn(group.at, group.channel)
       }
       return
     }
     if (!isInboundChatMessage(event)) return
     const messages = qqMessages(event)
-    if (messages && !messages.length && Array.isArray(meta.messages)) return
+    if (messages && !messages.length) {
+      // 单场景预览可以只给地址。没有发言人时仅切换场景，不能带入前一位的关系。
+      if (this.observer || Array.isArray(meta.messages)) return
+      this.agency.touchChannel(route, '', time)
+      this.room.record({ channel: route, senderId: '', at: time })
+      return
+    }
     // 内置 QQ 的群聊 senderKey 仍是发言人账号。房间状态须跟随群会话。
     const room = messages?.[0]?.room
     const channel = room?.startsWith('group:') && /^\d+$/.test(route) ? room : route
@@ -842,6 +868,7 @@ export class HumanlikeWorld implements World {
 
   /** 显式单场景预览入口，挂载后的事件只从宿主读一次。 */
   async onEvent(event: EventEnvelope): Promise<void> {
+    this.together?.onEvent(event)
     if (!this.observer) this.observeChat(event)
     const feeling = this.modules.find((m) => m.id === 'feeling')?.world as FeelingModule | undefined
     if (feeling) await feeling.refreshBridge().catch(() => undefined)
@@ -964,6 +991,7 @@ export class HumanlikeWorld implements World {
   }
 
   onHandoffEnded(): void {
+    this.room.clear()
     this.styleCue?.reset()
     for (const { world } of this.modules) world.onHandoffEnded?.()
   }

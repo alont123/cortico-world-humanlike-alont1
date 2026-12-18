@@ -30,10 +30,12 @@ import {
 import client from './packaged-client.ts'
 import { changes } from '../src/console/scenes.ts'
 
-function create(t: TestContext, preset: HumanlikePreset = 'custom', risky = false) {
+function create(t: TestContext, preset: HumanlikePreset = 'custom', risky = false, boost = HUMANLIKE_DEFAULTS.rpBoost, groups = true) {
   const cfg = structuredClone(HUMANLIKE_DEFAULTS)
   cfg.enabled = true
   cfg.preset = preset
+  cfg.rpBoost = boost
+  cfg.groupCues = groups
   if (risky) {
     cfg.modules = active(MODULE_NAMES)
     cfg.voice.learn.enabled = true
@@ -50,6 +52,10 @@ function create(t: TestContext, preset: HumanlikePreset = 'custom', risky = fals
 }
 test('新旧场景均走宿主配置组，保存预设不抹掉独立开关', () => {
   const group = HUMANLIKE_CONFIG_GROUPS.find((g) => g.id === 'world:humanlike')!
+  for (const enabled of [true,false]) {
+    const patch = { 'worlds.humanlike.groupCues': enabled }
+    assert.deepEqual(coerceGroupValues(group, patch), { values: patch })
+  }
   for (const preset of PRESETS) {
     const patch = { 'worlds.humanlike.preset': preset }
     assert.deepEqual(coerceGroupValues(group, patch), { values: patch })
@@ -292,7 +298,7 @@ test('四个模板按按钮名填入标题和对应范围，点击模板不会�
   const content = root.querySelector<HTMLTextAreaElement>('textarea[placeholder*="模块"]')!
   // 期望值独立于产品的模板表。增加或删除按钮时，需要一起审查其含义与适用范围。
   const templates = [
-    ['水群短脆防刷屏', 'group', '仅群聊提醒', /群里.*挑.*换了话题/],
+    ['水群短脆防刷屏', 'group', '仅群聊提醒', /群里有人找你.*挑.*一次说清.*互聊.*先听.*换了话题/],
     ['温柔陪伴口吻', 'private', '仅私聊提醒', /累了.*安静.*不查岗/],
     ['傲娇护短崽', 'all', '全部场景', /嘴硬心软.*小别扭/],
     ['少点鱼八股', 'all', '全部场景', /复述.*排比.*总结/],
@@ -303,6 +309,7 @@ test('四个模板按按钮名填入标题和对应范围，点击模板不会�
   for (const [name, scene, visibleScope, pattern] of templates) {
     button(name).click()
     assert.equal(title.value, name)
+    if (name === '水群短脆防刷屏') assert.doesNotMatch(content.value, /多说两句|插一嘴|比他还离谱/)
     assert.equal(scope.value, scene, name)
     assert.equal(scope.selectedOptions[0].text, visibleScope, name)
     assert.match(content.value, pattern, name)
@@ -532,7 +539,7 @@ test('未挂载关系模块显示准确入口，不给出无效按钮', async t 
 })
 
 test('「同类套话反复出现再提醒」实际点击、保存、重启、旧版保存和取消，不改提示词', async t => {
-  const { dir, cfg, invoke } = create(t, 'custom')
+  const { dir, cfg, invoke } = create(t, 'custom', false, true)
   const { root, button, tick } = await mountStudio(t, invoke)
   const read = async (call: typeof invoke) => ((await call('studio','overview',[])) as { custom: CustomStoreData }).custom
   const input = () => root.querySelector<HTMLInputElement>('input[aria-label="同类套话反复出现再提醒"]')!
@@ -578,4 +585,24 @@ test('关系页按账号和称呼能找到排名四十之后的人，不用逐�
     assert.match(root.textContent!,/匹配 1 人 \/ 共 48 人/)
   }
   await w.stop()
+})
+
+test('状态与快捷按实际开关显示群聊接话，语感、角色扮演和重新挂载各自独立', async t => {
+  for (const [preset,boost,groups,expected] of [
+    ['custom', false, true, '已开启'],
+    ['custom', true, false, '已关闭'],
+    ['roleplay', true, true, '角色扮演时停用'],
+  ] as const) {
+    const { invoke, w } = create(t,preset,false,boost,groups)
+    const {button, tick, root, ac} = await mountStudio(t,invoke)
+    button('状态与快捷').click()
+    await tick()
+    assert.ok(root.textContent?.includes('群聊接话提醒 · ' + expected))
+    assert.ok(root.textContent?.includes('内置 rpBoost：' + (boost?'开启':'关闭')))
+    button('自定义提示词 & 模块').click()
+    await tick()
+    if (!boost) assert.match(root.textContent!,/当前场景未启用聊天语感参考。自定义内容仍生效/)
+    ac.abort()
+    await w.stop()
+  }
 })

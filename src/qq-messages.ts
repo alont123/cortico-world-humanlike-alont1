@@ -15,16 +15,16 @@ export interface QQMessage {
 function record(value: unknown): value is Meta {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
-function qqId(value: unknown): string | undefined {
+export function qqId(value: unknown): string | undefined {
   if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 ? String(value) : undefined
   return typeof value === 'string' && /^[1-9]\d{0,21}$/.test(value) ? value : undefined
 }
-function messageId(value: unknown): string | undefined {
+export function messageId(value: unknown): string | undefined {
   if (typeof value === 'number') return Number.isSafeInteger(value) && value !== 0 ? String(value) : undefined
   return typeof value === 'string' && /^-?[1-9]\d{0,21}$/.test(value) ? value : undefined
 }
 const ADDRESS = /^(?:group|private):[1-9]\d{0,21}$/
-function address(conv: unknown): string | undefined {
+export function address(conv: unknown): string | undefined {
   if (typeof conv === 'string' && ADDRESS.test(conv)) return conv
   if (!record(conv) || (conv.kind !== 'private' && conv.kind !== 'group')) return
   const id = qqId(conv.id)

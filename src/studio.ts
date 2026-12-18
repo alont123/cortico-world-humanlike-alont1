@@ -74,6 +74,7 @@ export async function dispatchStudioRpc(ctx: StudioContext, method: string, args
       sceneConsole: true,
       preset: ctx.cfg.preset ?? 'custom',
       supportsStyleCue: resolveRpBoost(ctx.cfg),
+      groupCues: ctx.cfg.preset !== 'roleplay' && ctx.cfg.groupCues !== false,
       rpBoostBuiltin: ctx.custom.builtinActive(resolveRpBoost(ctx.cfg), ctx.cfg.customPrompt),
       compactTools: ctx.cfg.compactTools !== false,
       lifeProfile: ctx.cfg.life?.profile ?? 'default',
